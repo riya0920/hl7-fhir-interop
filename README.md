@@ -1,18 +1,18 @@
-# SE-1 — HL7 v2 → FHIR interop service (first 20%)
+# SE-1 — HL7 v2 → FHIR interop service (~50% build)
 
 Real MLLP over TCP, a hand-rolled v2 parser that survives the mess, FHIR R4
 resources, and a PHI access audit log the application cannot write around.
 
 ```bash
 python run_demo.py         # MLLP feed -> parse -> map -> store -> search -> audit
-python -m pytest tests -q  # 39 tests
+python -m pytest tests -q  # 50 tests
 ```
 
 Offline, ~1 second. No dependencies outside the standard library.
 
 ---
 
-## The four things worth reading
+## The five things worth reading
 
 ### 1. MLLP is implemented, not skipped
 
@@ -123,6 +123,53 @@ for review. It does **not** promote an admin — emergency access is a clinical
 override, and letting it through for administrators would make it a documented
 backdoor rather than a safety valve.
 
+### 5. A40 patient merge — the hardest message in the feed
+
+Every other ADT message adds or updates a record. **A40 says "these two records
+were always the same person"** and asks a downstream system to rewrite history.
+Everything that makes distributed data hard arrives at once.
+
+```
+merges applied: 2, clinical resources re-pointed: 2
+  pat-3000003 -> pat-1000001  (1 resource moved)
+  pat-4000004 -> pat-1000001  (1 resource moved)
+```
+
+**Nothing is deleted.** The loser is marked `active: false` with a FHIR
+`Patient.link` of type `replaced-by`; the survivor gains a reciprocal
+`replaces`. Merges are sometimes *wrong*, and a merge that destroys the loser
+destroys the evidence needed to undo it.
+
+**Merges chain, and resolution follows to the end.** A merged into B on Monday,
+B into C on Tuesday:
+
+```
+resolve(pat-4000004) -> pat-1000001
+resolve(pat-3000003) -> pat-1000001
+```
+
+A system that follows one hop returns a patient that no longer exists. Cycles
+(operator error, or an out-of-order replay) **raise** rather than loop — silently
+breaking out would return an arbitrary member of the cycle, which is worse than
+failing.
+
+**Retired identifiers stay on the survivor** (`['3000003', '4000004']`, marked
+`use: old`). Outside systems keep sending the old MRN for years; dropping it
+means every one of those messages fails to match.
+
+**Idempotent**, because feeds get replayed: `already_applied=True, moved=0`.
+
+**And unmerge is implemented**, which is a design position rather than a
+feature. Merging two patients who are not the same person puts one person's
+allergies on another person's chart — a patient-safety event whose recovery path
+cannot be *"restore last night's backup"*, since that discards every legitimate
+change since. It is reversible **only because the merge recorded what it moved**
+instead of mutating in place and forgetting.
+
+PID-3 carries the survivor and MRG-1 the record being retired. Getting them the
+wrong way round merges the wrong direction and is undetectable from the data
+afterwards, so `test_a40_parses_survivor_from_pid_and_loser_from_mrg` pins it.
+
 ---
 
 ## A bug the golden corpus caught
@@ -152,10 +199,11 @@ makes that entire class of error impossible.
 - **No HTTP API.** Search is a Python method with paging and Bundle-shaped
   results, not an HTTP endpoint, so there are no real FHIR search-parameter
   semantics (`_include`, `_sort`, chained params, `_summary`).
-- **No patient merge (A40)** — the hardest ADT message and the one most likely
-  to corrupt downstream records.
 - **No ORM / SIU / DFT / MDM**, no OBX sub-ID grouping, no MSH-18 character-set
   negotiation.
+- **Merge has no probabilistic matching.** A40 is applied when a source system
+  tells us to merge. Deciding *whether* two records are the same person —
+  the actual hard problem, and where an MPI lives — is not attempted.
 - **In-memory SQLite, single-threaded ingestion.** No persistence, no
   backpressure, no connection pooling, and the throughput number above measures
   loopback round-trips rather than sustained parse+map rate.
@@ -173,7 +221,8 @@ makes that entire class of error impossible.
 | `src/hl7v2.py` | parser, escaping, ACK/NAK construction |
 | `src/mapper.py` | v2 → FHIR R4, with the awkward cases decided |
 | `src/store.py` | resources, ledger, dead letters, authz, append-only audit log |
-| `src/ingest.py` | message-level policy: NAK, dedupe, out-of-order, replay |
+| `src/ingest.py` | message-level policy: NAK, dedupe, out-of-order, replay, merge |
+| `src/merge.py` | A40: chained resolution, cycle detection, idempotency, unmerge |
 | `src/feed.py` | the golden corpus of nasty messages |
 | `docs/MAPPING.md` | the mapping specification |
-| `tests/test_interop.py` | 39 tests |
+| `tests/test_interop.py` | 50 tests |

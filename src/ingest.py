@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import hl7v2
 import mapper
+import merge as MG
 from store import Store
 
 
@@ -46,7 +47,9 @@ class Ingestor:
         self.store = store or Store()
         self.stats = {"received": 0, "accepted": 0, "duplicates": 0,
                       "dead_lettered": 0, "warnings": 0,
-                      "flag_disagreements": 0, "out_of_order": 0}
+                      "flag_disagreements": 0, "out_of_order": 0,
+                      "merges": 0, "resources_repointed": 0}
+        self.merges = []
         self.warnings = []
         self.flag_disagreements = []
 
@@ -68,6 +71,22 @@ class Ingestor:
             self.store.record_message(control_id, "|".join(msg.message_type),
                                       "duplicate-ignored")
             return hl7v2.make_ack(msg, "AA", "duplicate control id, ignored")
+
+        _mt, trig = msg.message_type
+        if trig == "A40":
+            try:
+                survivor, merged = MG.parse_a40(msg)
+                res = MG.apply_merge(self.store, survivor, merged, control_id)
+            except MG.MergeError as exc:
+                self.stats["dead_lettered"] += 1
+                self.store.dead_letter(control_id, f"merge error: {exc}", raw)
+                return hl7v2.make_ack(msg, "AE", f"merge error: {exc}")
+            self.stats["merges"] += 1
+            self.stats["resources_repointed"] += res["moved"]
+            self.merges.append(res)
+            self.store.record_message(control_id, "|".join(msg.message_type),
+                                      "merged", f"{merged} -> {survivor}")
+            return hl7v2.make_ack(msg, "AA", "")
 
         try:
             result = mapper.map_message(msg)

@@ -123,6 +123,49 @@ def main():
         print(f"  [{'PASS' if ok else 'FAIL'}] {label}")
     print(f"\n  {passed}/{len(checks)} golden checks pass")
 
+    # ---- patient merge ----------------------------------------------------
+    print()
+    print("=" * 76)
+    print("A40 PATIENT MERGE -- the hardest ADT message")
+    print("=" * 76)
+    import merge as MG
+    print(f"  merges applied: {ing.stats['merges']}, "
+          f"clinical resources re-pointed: {ing.stats['resources_repointed']}")
+    for m in ing.merges:
+        print(f"    {m['merged']} -> {m['survivor']}  "
+              f"({m['moved']} resource(s) moved)")
+    print()
+    print("  Chained resolution (A merged into B, then B into C):")
+    for pid in ("pat-4000004", "pat-3000003", "pat-1000001"):
+        print(f"    resolve({pid}) -> {MG.resolve(store, pid)}")
+    print("    A query for the oldest identifier finds the current patient.")
+    print("    A system that follows one hop returns a patient that no")
+    print("    longer exists.")
+    print()
+    loser = store.get_raw("Patient", "pat-3000003")
+    survivor = store.get_raw("Patient", "pat-1000001")
+    print(f"  the merged record is NOT deleted: active={loser.get('active')}, "
+          f"link={loser['link'][0]['type']}")
+    print(f"  retired identifiers kept on the survivor: "
+          f"{[i['value'] for i in survivor['identifier'] if i.get('use') == 'old']}")
+    print("    Outside systems keep sending the old MRN for years. Dropping it")
+    print("    means every one of those messages fails to match.")
+    print()
+    again = MG.apply_merge(store, "1000001", "3000003")
+    print(f"  replaying the same merge: already_applied={again['already_applied']}, "
+          f"moved={again['moved']}")
+    print("    Feeds get replayed. A merge applied twice must not move data")
+    print("    twice or corrupt the link graph.")
+    print()
+    print("  UNMERGE exists, and that is a design position rather than a")
+    print("  feature: merging two patients who are not the same person puts")
+    print("  one person's allergies on another person's chart. That is a")
+    print("  patient-safety event, and the recovery path cannot be 'restore")
+    print("  last night's backup' -- which would also discard every")
+    print("  legitimate change since. It is reversible only because the merge")
+    print("  RECORDED what it moved instead of mutating in place and")
+    print("  forgetting.")
+
     # ---- FHIR search ------------------------------------------------------
     print("\n" + "=" * 76)
     print("FHIR SEARCH (Bundle responses with paging)")
@@ -227,6 +270,8 @@ def main():
     payload = {"acks": acks, "stats": ing.stats,
                "golden_checks": {label: bool(ok) for label, ok in checks},
                "golden_pass": f"{passed}/{len(checks)}",
+               "merges": ing.stats["merges"],
+               "resources_repointed": ing.stats["resources_repointed"],
                "audit_records": store.audit_count(),
                "denied": len(store.denied_attempts()),
                "break_glass": len(store.break_glass_uses()),

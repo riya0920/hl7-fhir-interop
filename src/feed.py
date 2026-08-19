@@ -121,6 +121,25 @@ GOLDEN["repeated_identifiers"] = _msg(
     r"PV1|1|O|CLINIC",
 )
 
+# A40 patient merge: 3000003 is merged INTO 1000001. PID-3 carries the
+# SURVIVOR, MRG-1 carries the record being retired. Getting these the wrong
+# way round merges the wrong direction and is undetectable afterwards.
+GOLDEN["A40_merge"] = _msg(
+    r"MSH|^~\&|EPIC|MAIN_HOSP|INTEROP|RECEIVER|20240710090000||ADT^A40|MSG00011|P|2.5.1",
+    r"EVN|A40|20240710090000",
+    r"PID|1||1000001^^^MAIN_HOSP^MR||SMITH^JANE^Q||19560312|F",
+    r"MRG|3000003^^^MAIN_HOSP^MR",
+)
+
+# A second merge that CHAINS onto the first: 4000004 -> 3000003, which has
+# already been merged into 1000001. Resolution must follow to the end.
+GOLDEN["A40_chained"] = _msg(
+    r"MSH|^~\&|EPIC|MAIN_HOSP|INTEROP|RECEIVER|20240711090000||ADT^A40|MSG00012|P|2.5.1",
+    r"EVN|A40|20240711090000",
+    r"PID|1||3000003^^^MAIN_HOSP^MR||SMITH \T\ JONES^ROBERT||19700101|M",
+    r"MRG|4000004^^^WEST_CAMPUS^MR",
+)
+
 # Malformed: no MSH at all
 GOLDEN["malformed_no_msh"] = "PID|1||9999999^^^X^MR||BROKEN^MESSAGE" + CR
 
@@ -159,6 +178,9 @@ EXPECTATIONS = {
     "malformed_no_msh": {"ack": "AR", "dead_lettered": True},
     "malformed_short_msh": {"ack": "AR", "dead_lettered": True},
     "duplicate_A01": {"ack": "AA", "duplicate": True},
+    "A40_merge": {"ack": "AA", "merges": "pat-3000003 into pat-1000001"},
+    "A40_chained": {"ack": "AA",
+                    "note": "chains: 4000004 -> 3000003 -> 1000001"},
 }
 
 # Order matters: A08 arrives before its A01, and the duplicate arrives last.
@@ -167,6 +189,7 @@ FEED_ORDER = [
     "sparse_pid", "legacy_sex_code", "repeated_identifiers",
     "oru_multiple_obx", "flag_disagrees_with_range", "A03_discharge",
     "malformed_no_msh", "malformed_short_msh", "duplicate_A01",
+    "A40_merge", "A40_chained",
 ]
 
 

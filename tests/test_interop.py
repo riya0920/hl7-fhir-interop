@@ -387,3 +387,133 @@ def test_break_the_glass_does_not_promote_an_admin(world):
     with pytest.raises(AccessDenied):
         store.authorised_read(who["admin"], "Observation", "obs-MSG00008-0",
                               break_glass=True, reason="ticket 4471")
+
+
+# ---------------------------------------------------------------------------
+# A40 patient merge -- the hardest ADT message
+# ---------------------------------------------------------------------------
+import merge as MG
+
+
+def test_a40_parses_survivor_from_pid_and_loser_from_mrg():
+    """Getting these the wrong way round merges the wrong direction and is
+    undetectable from the data afterwards."""
+    survivor, merged = MG.parse_a40(hl7v2.parse(feed.GOLDEN["A40_merge"]))
+    assert survivor == "1000001"          # PID-3
+    assert merged == "3000003"            # MRG-1
+
+
+def test_a40_refuses_to_merge_a_patient_into_itself():
+    bad = feed._msg(
+        r"MSH|^~\&|E|H|I|R|20240710090000||ADT^A40|MSGX|P|2.5.1",
+        r"PID|1||1000001^^^MAIN_HOSP^MR||A^B||19560312|F",
+        r"MRG|1000001^^^MAIN_HOSP^MR",
+    )
+    with pytest.raises(MG.MergeError):
+        MG.parse_a40(hl7v2.parse(bad))
+
+
+def test_merge_repoints_clinical_resources_and_deletes_nothing(ingested):
+    """The loser's observations must now belong to the survivor, and the
+    loser's own record must still exist -- merges are sometimes wrong."""
+    store = ingested.store
+    assert ingested.stats["merges"] == 2
+    loser = store.get_raw("Patient", "pat-3000003")
+    assert loser is not None, "the merged patient must not be deleted"
+    assert loser["active"] is False
+    orphans = store.con.execute(
+        "SELECT COUNT(*) FROM resource WHERE patient_id='pat-3000003' "
+        "AND resource_type != 'Patient'").fetchone()[0]
+    assert orphans == 0, "clinical resources must have moved to the survivor"
+
+
+def test_merge_writes_reciprocal_fhir_links(ingested):
+    store = ingested.store
+    loser = store.get_raw("Patient", "pat-3000003")
+    survivor = store.get_raw("Patient", "pat-1000001")
+    assert any(l["type"] == "replaced-by" for l in loser["link"])
+    assert any(l["type"] == "replaces"
+               and l["other"]["reference"].endswith("pat-3000003")
+               for l in survivor["link"])
+
+
+def test_retired_identifiers_stay_queryable_on_the_survivor(ingested):
+    """Outside systems keep sending the old MRN for years. Dropping it means
+    every one of those messages fails to match."""
+    survivor = ingested.store.get_raw("Patient", "pat-1000001")
+    values = {i["value"] for i in survivor["identifier"]}
+    assert {"1000001", "3000003"} <= values
+    assert any(i.get("use") == "old" for i in survivor["identifier"])
+
+
+def test_merge_chains_resolve_to_the_end(ingested):
+    """A merged into B, then B into C. A query for A must find C. A system
+    that follows one hop returns a patient that no longer exists."""
+    store = ingested.store
+    assert MG.resolve(store, "pat-4000004") == "pat-1000001"
+    assert MG.resolve(store, "pat-3000003") == "pat-1000001"
+    assert MG.resolve(store, "pat-1000001") == "pat-1000001"
+
+
+def test_merge_is_idempotent(ingested):
+    """Feeds get replayed. Applying the same merge twice must not move data
+    twice or corrupt the link graph."""
+    store = ingested.store
+    before_links = len(store.get_raw("Patient", "pat-1000001")["link"])
+    again = MG.apply_merge(store, "1000001", "3000003")
+    assert again["already_applied"] is True
+    assert again["moved"] == 0
+    assert len(store.get_raw("Patient", "pat-1000001")["link"]) == before_links
+
+
+def test_merge_cycles_raise_rather_than_loop(ingested):
+    """A cycle is always a data error. Silently breaking out would return an
+    arbitrary member of the cycle, which is worse than failing."""
+    store = ingested.store
+    MG.ensure_schema(store)
+    store.con.execute(
+        "INSERT INTO patient_merge VALUES (?,?,?,?,?,?,?)",
+        ("cyc", None, "pat-4000004", "pat-1000001", 0.0, "[]", "applied"))
+    store.con.commit()
+    with pytest.raises(MG.MergeCycle):
+        MG.resolve(store, "pat-4000004")
+
+
+def test_unmerge_restores_the_previous_state(ingested):
+    """A merge that cannot be undone is a one-way door on a decision that is
+    sometimes wrong -- and a wrong merge puts one person's allergies on
+    another person's chart."""
+    store = ingested.store
+    merge_id = ingested.merges[0]["merge_id"]
+    moved_before = store.con.execute(
+        "SELECT COUNT(*) FROM resource WHERE patient_id='pat-1000001'"
+    ).fetchone()[0]
+
+    res = MG.unmerge(store, merge_id)
+    assert res["already_reversed"] is False
+    assert res["restored"] >= 1
+
+    loser = store.get_raw("Patient", "pat-3000003")
+    assert loser["active"] is True
+    assert not any(l["type"] == "replaced-by" for l in loser.get("link", []))
+    survivor = store.get_raw("Patient", "pat-1000001")
+    assert not any(l.get("other", {}).get("reference", "").endswith("pat-3000003")
+                   for l in survivor.get("link", []))
+    after = store.con.execute(
+        "SELECT COUNT(*) FROM resource WHERE patient_id='pat-1000001'"
+    ).fetchone()[0]
+    assert after < moved_before, "resources should have moved back"
+
+
+def test_unmerge_is_itself_idempotent(ingested):
+    store = ingested.store
+    merge_id = ingested.merges[0]["merge_id"]
+    MG.unmerge(store, merge_id)
+    second = MG.unmerge(store, merge_id)
+    assert second["already_reversed"] is True
+
+
+def test_merge_history_is_recorded(ingested):
+    rows = MG.merge_history(ingested.store, "pat-1000001")
+    assert len(rows) >= 1
+    assert all(r[4] in ("applied", "reversed") for r in rows)
