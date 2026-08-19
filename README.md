@@ -1,0 +1,179 @@
+# SE-1 — HL7 v2 → FHIR interop service (first 20%)
+
+Real MLLP over TCP, a hand-rolled v2 parser that survives the mess, FHIR R4
+resources, and a PHI access audit log the application cannot write around.
+
+```bash
+python run_demo.py         # MLLP feed -> parse -> map -> store -> search -> audit
+python -m pytest tests -q  # 39 tests
+```
+
+Offline, ~1 second. No dependencies outside the standard library.
+
+---
+
+## The four things worth reading
+
+### 1. MLLP is implemented, not skipped
+
+`<0x0B> message <0x1C><0x0D>` over real sockets, with synchronous in-band ACKs.
+The framing is a **byte-buffer state machine**, not a read loop, because MLLP is
+a *stream* protocol:
+
+- one `recv()` is not one message — it can be half a message, or two, or one and
+  a half. Code that assumes otherwise works in testing and fails under load,
+  which is the worst possible failure schedule.
+- there is no length prefix, so the end block is the only signal a message
+  finished.
+- `test_framer_handles_split_and_coalesced_reads` feeds two messages split at
+  **every possible byte boundary** and asserts the framer is indifferent to all
+  of them.
+- an unbounded message without an end block is refused rather than buffered
+  forever.
+
+13 messages round-tripped in 29 ms including ACK wait. That is a **correctness
+demo, not a benchmark** — single core, loopback, in-memory SQLite, no
+concurrency.
+
+### 2. Real v2 mess, handled
+
+The golden corpus is 13 messages, each reproducing something an interface engine
+meets in its first month. **12/12 golden checks pass.**
+
+| case | what it proves |
+|---|---|
+| `escaped_characters` | `\T\`→`&` and `\S\`→`^` resolved **after** delimiter splitting |
+| `z_segments` | 2 Z-segments preserved in extensions, never dropped |
+| `sparse_pid` | no name, no DOB, no sex, no assigning authority → doesn't crash, warns |
+| `legacy_sex_code` | PID-8 `A` → `other` + original code preserved in an extension |
+| `repeated_identifiers` | `~` repetition separator honoured |
+| `oru_multiple_obx` | 4 OBX, mixed NM/CE, units, ranges parsed to low/high, flags |
+| `flag_disagrees_with_range` | OBX-8 `H` on an in-range value |
+| `A08_before_A01` | update for an unseen patient → upserted |
+| `duplicate_A01` | same MSH-10 → idempotently ignored |
+| `malformed_no_msh` / `malformed_short_msh` | NAK (AR) + dead letter with full original |
+
+MSH field numbering is preserved correctly — MSH-1 *is* the field separator and
+MSH-2 *is* the encoding characters, so a naive split shifts every later field by
+one.
+
+### 3. The interop judgement calls, decided in [`docs/MAPPING.md`](docs/MAPPING.md)
+
+**OBX-8 says H but the value is inside OBX-7's range.** We emit the sender's
+flag unchanged and do not recompute. Their lab knows their analyser, their
+reference population, whether a delta check fired, and whether the range in the
+message is the one actually applied. A receiver that silently "corrects" a
+laboratory's flag is manufacturing a clinical assertion it has no basis for —
+**we do not own the clinical truth.** The disagreement is counted and surfaced
+for a human instead.
+
+**A08 arrives before its A01.** Upsert anyway. Buffering means holding clinical
+data in a queue with a timeout nobody tunes, and losing it when the admit never
+arrives — which happens routinely, because feeds get replayed from the middle
+after an outage. The cost is stated: a record can be created from an update, so
+`pending_encounter` makes the gap auditable.
+
+**400 dead letters after a source-system upgrade.** Sample, classify, fix the
+parser or renegotiate the spec, then **replay** — and replay is safe because the
+control-id ledger rejects duplicates. That ordering is the trap: idempotency has
+to live in the ingestion path, or the first person to replay a queue by hand
+double-applies everything in it. `test_replay_is_idempotent` proves it.
+
+### 4. The PHI audit log, and admin with no clinical access
+
+Every read of clinical data produces **exactly one** audit record: who, what,
+when, from where, under which role, and the outcome — including denials, which
+are often the interesting ones.
+
+- `authorised_read()` is the **only** path to a stored resource and writes the
+  audit record itself, rather than trusting each call site to remember.
+- `test_audit_completeness_every_read_is_logged` is instrumented proof: N reads
+  → exactly N records.
+- searches audit **each returned resource individually**, because "they ran a
+  search" is not an answer to "who saw this patient".
+- the log is **append-only, enforced by SQLite triggers**.
+  `test_audit_log_cannot_be_modified_or_deleted` proves `UPDATE` and `DELETE`
+  both raise. A log the application can write around is not an audit log, it is
+  a table.
+
+The authorisation matrix, with every deny case proven:
+
+| principal | target | result |
+|---|---|---|
+| patient | own record | **allow** |
+| patient | another patient | **deny** |
+| patient | another's Observation | **deny** |
+| provider | panel patient | **allow** |
+| provider | off-panel patient | **deny** |
+| **admin** | clinical data | **deny** |
+| **admin** | demographics | **deny** |
+
+**Admin has no clinical access at all.** Administrative privilege and clinical
+privilege are different axes; conflating them is how "IT can see everyone's
+chart" happens. When a real administrator pushes back, the answer is *minimum
+necessary*: if the job needs clinical data, the **role** is wrong and needs
+redesigning — an exception grant is invisible to the next reviewer, a role is
+not.
+
+**Break-the-glass** exists because a system that cannot be overridden in an
+emergency gets overridden by other means — shared logins, borrowed badges, the
+chart printed and left on a desk. So it is provided and made expensive: a
+mandatory reason (blank is refused), a loud flag, and a query listing every use
+for review. It does **not** promote an admin — emergency access is a clinical
+override, and letting it through for administrators would make it a documented
+backdoor rather than a safety valve.
+
+---
+
+## A bug the golden corpus caught
+
+`A03 discharge → encounter status finished` failed on the first run — and the
+**fixture was wrong, not the code**. I hand-counted a run of eleven empty pipes
+in PV1 and put the visit number at PV1-18 instead of PV1-19, so every encounter
+was keyed by message control id rather than visit number, and the discharge
+updated a different resource than the admit had created.
+
+Hand-counting pipes is exactly how people get v2 wrong. Segments are now built
+by explicit field number (`feed.seg("PV1", {19: "V0001", 45: "..."})`), which
+makes that entire class of error impossible.
+
+## What is missing (the other 80%)
+
+- **No portal.** The spec asks for a patient/provider/admin web UI consuming the
+  FHIR API. The **authorisation and audit layer** it would sit on is built and
+  tested; the UI is not, and neither is OAuth2/OIDC — `Principal` is constructed
+  directly, so SMART scopes are *modelled and enforced in shape* but there is no
+  token issuance, validation, or expiry.
+- **No official FHIR validator report.** The HL7 validator is a Java
+  application. Resources are hand-built against R4 and are **not certified
+  conformant** — no profiles, no `meta.profile`, no terminology-server checks.
+  The spec asks for the validator output with warnings annotated; that is
+  genuinely absent, not approximated.
+- **No HTTP API.** Search is a Python method with paging and Bundle-shaped
+  results, not an HTTP endpoint, so there are no real FHIR search-parameter
+  semantics (`_include`, `_sort`, chained params, `_summary`).
+- **No patient merge (A40)** — the hardest ADT message and the one most likely
+  to corrupt downstream records.
+- **No ORM / SIU / DFT / MDM**, no OBX sub-ID grouping, no MSH-18 character-set
+  negotiation.
+- **In-memory SQLite, single-threaded ingestion.** No persistence, no
+  backpressure, no connection pooling, and the throughput number above measures
+  loopback round-trips rather than sustained parse+map rate.
+- **No accounting-of-disclosures export.** The audit log answers "who viewed
+  patient X", which is the operational question; a HIPAA accounting of
+  disclosures is a narrower and different artefact (it covers disclosures
+  *outside* treatment, payment and operations), and knowing that boundary exists
+  is not the same as having implemented it.
+
+## Files
+
+| path | what |
+|---|---|
+| `src/mllp.py` | framing state machine, threaded server, synchronous client |
+| `src/hl7v2.py` | parser, escaping, ACK/NAK construction |
+| `src/mapper.py` | v2 → FHIR R4, with the awkward cases decided |
+| `src/store.py` | resources, ledger, dead letters, authz, append-only audit log |
+| `src/ingest.py` | message-level policy: NAK, dedupe, out-of-order, replay |
+| `src/feed.py` | the golden corpus of nasty messages |
+| `docs/MAPPING.md` | the mapping specification |
+| `tests/test_interop.py` | 39 tests |
