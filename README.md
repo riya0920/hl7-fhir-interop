@@ -31,13 +31,13 @@ a *stream* protocol:
 - an unbounded message without an end block is refused rather than buffered
   forever.
 
-13 messages round-tripped in 29 ms including ACK wait. That is a **correctness
+15 messages round-tripped in ~30 ms including ACK wait. That is a **correctness
 demo, not a benchmark** — single core, loopback, in-memory SQLite, no
 concurrency.
 
 ### 2. Real v2 mess, handled
 
-The golden corpus is 13 messages, each reproducing something an interface engine
+The golden corpus is 15 messages, each reproducing something an interface engine
 meets in its first month. **12/12 golden checks pass.**
 
 | case | what it proves |
@@ -52,6 +52,7 @@ meets in its first month. **12/12 golden checks pass.**
 | `A08_before_A01` | update for an unseen patient → upserted |
 | `duplicate_A01` | same MSH-10 → idempotently ignored |
 | `malformed_no_msh` / `malformed_short_msh` | NAK (AR) + dead letter with full original |
+| `A40_merge` / `A40_chained` | patient merge, including a chained merge |
 
 MSH field numbering is preserved correctly — MSH-1 *is* the field separator and
 MSH-2 *is* the encoding characters, so a naive split shifts every later field by
