@@ -185,7 +185,7 @@ Hand-counting pipes is exactly how people get v2 wrong. Segments are now built
 by explicit field number (`feed.seg("PV1", {19: "V0001", 45: "..."})`), which
 makes that entire class of error impossible.
 
-## What is missing (the other 80%)
+## What is still missing
 
 - **No portal.** The spec asks for a patient/provider/admin web UI consuming the
   FHIR API. The **authorisation and audit layer** it would sit on is built and
