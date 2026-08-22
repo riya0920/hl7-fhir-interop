@@ -1,11 +1,13 @@
-# SE-1 — HL7 v2 → FHIR interop service (~50% build)
+# SE-1 — HL7 v2 → FHIR interop service (~80% build)
 
 Real MLLP over TCP, a hand-rolled v2 parser that survives the mess, FHIR R4
 resources, and a PHI access audit log the application cannot write around.
 
 ```bash
 python run_demo.py         # MLLP feed -> parse -> map -> store -> search -> audit
-python -m pytest tests -q  # 50 tests
+python serve.py --demo     # the FHIR API, and every refusal
+python serve.py            # serve FHIR on :8086
+python -m pytest tests -q  # 81 tests
 ```
 
 Offline, ~1 second. No dependencies outside the standard library.
@@ -185,21 +187,112 @@ Hand-counting pipes is exactly how people get v2 wrong. Segments are now built
 by explicit field number (`feed.seg("PV1", {19: "V0001", 45: "..."})`), which
 makes that entire class of error impossible.
 
+## A FHIR REST API, and the four things that are easy to get subtly wrong
+
+`serve.py` + `src/smart.py`. Closes two named gaps: *"no HTTP API … so there
+are no real FHIR search-parameter semantics"* and *"no token issuance,
+validation, or expiry"*.
+
+### 1. `patient/` is a context restriction, not a resource filter
+
+`patient/Observation.read` does **not** mean "read Observations". It means
+"read Observations *for the patient in the token's launch context*". A server
+that treats the prefix as a resource filter has handed a patient-facing app
+every chart in the system — while appearing to enforce a narrow scope, and
+while returning 200.
+
+```
+GET /fhir/Observation?patient=pat-1000001   (token context = pat-1000001) -> 200, total 5
+GET /fhir/Observation?patient=pat-2000002   (another patient)             -> 403
+```
+
+A `patient/` scope with **no** context claim grants nothing at all, rather than
+everything — which is the failure direction that matters.
+
+The `Principal` is **derived from the verified token**, never passed alongside
+it. A caller able to supply both would present a narrow token and a wide
+principal, and the token becomes decoration.
+
+### 2. `_include`d resources must not count toward `total`
+
+`total` is the number of **matches**. Counting includes inflates it, and a
+client paging on `total` walks off the end of a result set that was never that
+long. Every entry carries `search.mode`, so the caller can tell what it asked
+for from what came along with it:
+
+```
+GET /fhir/Observation?_include=Observation:patient  ->  total 5, entries {match: 3, include: 1}
+```
+
+An include is a **read**: each one still goes through `authorised_read`, so a
+client that cannot read a Patient directly cannot obtain one as a side effect
+of an Observation search.
+
+### 3. A `next` link only when there is a next page
+
+A `next` link that returns an empty Bundle is a client-side infinite loop in
+every naive implementation, and naive is the common case. Tested by walking
+every page and asserting nothing repeats or goes missing.
+
+### 4. Errors are `OperationOutcome`; 401 is not 403
+
+FHIR specifies an error resource, and a client written against the spec parses
+it. `{"error": "..."}` forces every consumer to special-case it, which is how
+error handling ends up untested on the path that matters.
+
+| situation | status | why |
+|---|---|---|
+| no / expired / forged / revoked token | **401** + `WWW-Authenticate` | get credentials and retry |
+| valid token, insufficient scope | **403** | refreshing cannot help |
+| unknown search parameter | **400** | refused, not ignored — see below |
+
+FHIR's default is to *ignore* unknown search parameters, which silently returns
+a wider result set than the caller asked for. This refuses them: for a clinical
+API a silently dropped filter is a privacy incident, not a usability quirk.
+
+### The token layer
+
+HMAC-signed, expiring, revocable, with the launch context as a separate claim
+from the scope string — `patient/*.read` says *what*, `patient` says *which*.
+Deliberately **not** a JWT: the `alg: none` confusion attack exists because JWT
+lets the token choose its own verification algorithm. Here the server chooses,
+because there is only one.
+
+### Two bugs found by building it
+
+- **API-layer denials were not audited.** `authorised_read` audits every
+  refusal it makes, but a request rejected higher up by a scope check never
+  reaches it. The demo made this visible: five 403 responses and
+  `denied_attempts()` returning **zero**, while the demo's own narration
+  claimed denied reads were audited. An attacker probing scopes produces
+  exactly that traffic and nothing else, so the log was blind to the
+  reconnaissance and would have recorded only the successful access at the end
+  of it. `Store.audit_api_denial` closes it.
+- **`405` responses corrupted the connection.** Refusing a write without
+  reading its request body left those bytes in the socket buffer, where they
+  were parsed as the start of the *next* request. The symptom was a
+  `ConnectionAbortedError` in an unrelated later test — visible only when the
+  suite ran in one process rather than a test at a time.
+
 ## What is still missing
 
-- **No portal.** The spec asks for a patient/provider/admin web UI consuming the
-  FHIR API. The **authorisation and audit layer** it would sit on is built and
-  tested; the UI is not, and neither is OAuth2/OIDC — `Principal` is constructed
-  directly, so SMART scopes are *modelled and enforced in shape* but there is no
-  token issuance, validation, or expiry.
+- **No portal, and the token layer is not OAuth2.** There is no authorisation
+  server, no `/authorize` redirect, no PKCE, no client registration, no refresh
+  tokens, no `aud` validation, no JWKS, and no asymmetric signing — these
+  tokens are HMAC-signed with a local secret, which authenticates nothing about
+  the *client*. No consent screen and no `launch/patient` handshake with an
+  EHR. The reason to write it was to put the scope semantics somewhere they can
+  be tested, not to build an IdP.
 - **No official FHIR validator report.** The HL7 validator is a Java
   application. Resources are hand-built against R4 and are **not certified
   conformant** — no profiles, no `meta.profile`, no terminology-server checks.
   The spec asks for the validator output with warnings annotated; that is
   genuinely absent, not approximated.
-- **No HTTP API.** Search is a Python method with paging and Bundle-shaped
-  results, not an HTTP endpoint, so there are no real FHIR search-parameter
-  semantics (`_include`, `_sort`, chained params, `_summary`).
+- **The API is read-only and thin.** No `_history`, no `vread`, no
+  conditional read, no `If-Match`/ETag concurrency, no writes at all, no
+  chained or reverse-chained search, no `_has`, no compartment search, no
+  `$everything`, no `_sort`, no `_summary`, no TLS. Paging is by offset, which
+  is unstable under concurrent writes — a real server uses a cursor.
 - **No ORM / SIU / DFT / MDM**, no OBX sub-ID grouping, no MSH-18 character-set
   negotiation.
 - **Merge has no probabilistic matching.** A40 is applied when a source system
@@ -226,4 +319,8 @@ makes that entire class of error impossible.
 | `src/merge.py` | A40: chained resolution, cycle detection, idempotency, unmerge |
 | `src/feed.py` | the golden corpus of nasty messages |
 | `docs/MAPPING.md` | the mapping specification |
+| `src/smart.py` | SMART tokens: issuance, expiry, revocation, scope semantics |
+| `serve.py` | FHIR R4 REST API: search, paging, `_include`, OperationOutcome |
+| `demo_api.py` | exercises the API, refusals first |
+| `tests/test_api.py` | 31 tests: tokens, the patient-scope breach case, paging, audit |
 | `tests/test_interop.py` | 50 tests |

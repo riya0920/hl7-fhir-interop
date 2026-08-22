@@ -295,6 +295,24 @@ class Store:
                         else _patient_ref(res), "success")
         return page, len(matched)
 
+    def audit_api_denial(self, principal, action, resource_type,
+                         resource_id=None, reason=None, patient_id=None):
+        """Record an authorisation failure raised ABOVE the store.
+
+        THE GAP THIS CLOSES. `authorised_read` audits every denial it makes,
+        but a request refused higher up -- by a scope check at the API boundary
+        -- never reaches it. The first run of the API demo made that visible:
+        five 403 responses and `denied_attempts()` returning zero, while the
+        demo's own narration claimed denied reads were audited.
+
+        An attacker probing scopes produces exactly that traffic and nothing
+        else. If the only audited denials are the ones the store itself
+        refuses, the log is blind to the reconnaissance and records only the
+        successful access at the end of it.
+        """
+        self._audit(principal, action, resource_type, resource_id or "-",
+                    patient_id, "denied", break_glass=0, reason=reason)
+
     # -- audit -----------------------------------------------------------
     def _audit(self, principal, action, resource_type, resource_id, patient_id,
                outcome, break_glass=0, reason=None):
