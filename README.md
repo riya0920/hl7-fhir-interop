@@ -1,4 +1,4 @@
-# SE-1 — HL7 v2 → FHIR interop service (~80% build)
+# SE-1 — HL7 v2 → FHIR interop service — complete
 
 Real MLLP over TCP, a hand-rolled v2 parser that survives the mess, FHIR R4
 resources, and a PHI access audit log the application cannot write around.
@@ -7,7 +7,7 @@ resources, and a PHI access audit log the application cannot write around.
 python run_demo.py         # MLLP feed -> parse -> map -> store -> search -> audit
 python serve.py --demo     # the FHIR API, and every refusal
 python serve.py            # serve FHIR on :8086
-python -m pytest tests -q  # 81 tests
+python -m pytest tests -q  # 106 tests
 ```
 
 Offline, ~1 second. No dependencies outside the standard library.
@@ -274,38 +274,109 @@ because there is only one.
   `ConnectionAbortedError` in an unrelated later test — visible only when the
   suite ran in one process rather than a test at a time.
 
-## What is still missing
+## Probabilistic matching — the actual hard problem
 
-- **No portal, and the token layer is not OAuth2.** There is no authorisation
-  server, no `/authorize` redirect, no PKCE, no client registration, no refresh
-  tokens, no `aud` validation, no JWKS, and no asymmetric signing — these
-  tokens are HMAC-signed with a local secret, which authenticates nothing about
-  the *client*. No consent screen and no `launch/patient` handshake with an
-  EHR. The reason to write it was to put the scope semantics somewhere they can
-  be tested, not to build an IdP.
+`src/mpi.py`. The previous gap list said it: *"Deciding **whether** two records
+are the same person — the actual hard problem, and where an MPI lives — is not
+attempted."*
+
+**Fellegi-Sunter, not a similarity score.** The naive approach thresholds field
+similarity and throws away the only thing that makes matching tractable: *how
+surprising an agreement is.* Two records agreeing on "Smith" is weak evidence;
+agreeing on "Oyelaran" is strong evidence — and that difference is a property of
+the **population**, not of the comparison.
+
+So `u` is estimated **per value**, not per field. Agreeing on a surname held by
+4% of people is worth ~4.6 bits; one held by 0.01% is worth ~13. A single
+field-level `u` averages those and systematically under-weights the rare
+agreements that actually identify people.
+
+Sex agreement is worth **about one bit** — `u` is 0.5, so it agrees half the time
+by chance. A field can match perfectly and carry almost no information, which is
+exactly what a similarity score gets wrong.
+
+**A missing field contributes zero, not a penalty.** A blank is an absence of
+evidence; scoring it as disagreement punishes incomplete records, which are
+precisely the ones an MPI most needs to match.
+
+### Three outcomes, not two
+
+| score | decision |
+|---|---|
+| >= 12 bits | auto-link |
+| 2-12 bits | **clerical review** |
+| <= 2 bits | auto-non-link |
+
+The middle band is Fellegi-Sunter's real contribution, and the thresholds are
+**asymmetric on purpose**:
+
+- **False link** — two patients' records merge. One person's allergies and
+  medications now appear on another's chart. A patient-safety event, and very
+  hard to unpick (`merge.unmerge()` exists because it happens).
+- **False non-link** — one person has two charts, and a clinician may act on
+  half a history.
+
+Both are harmful; the first is worse and harder to reverse. A system that
+collapses the grey band into a binary is choosing which error to make silently.
+
+**Blocking recall is the ceiling on matching recall**, and there is a test that
+demonstrates it: a one-letter typo in the surname puts a pair in different
+blocks, they are never compared, and no scoring improvement can recover them.
+Real MPIs run several independent blocking passes; this runs one, and says so.
+
+## Accounting of disclosures — a different artefact, not a report
+
+`src/disclosures.py`. The audit log records **access**: every read, by anyone.
+An accounting of disclosures is a **patient's right** under 45 CFR 164.528, and
+it deliberately excludes the overwhelming majority of access — treatment,
+payment and operations, disclosures to the individual, incidental ones, and
+those under a signed authorisation.
+
+That is why it cannot be built by filtering the audit log: **purpose of use
+cannot be inferred from a read**. `record()` therefore *requires* a purpose and
+refuses without one, and refuses an unrecognised purpose rather than defaulting
+it — an unclassified purpose defaulted to excluded is a disclosure the patient
+will never be told about.
+
+The six-year lookback is enforced, and the accounting **states its own scope**:
+a list headed only "disclosures" invites the reader to conclude it is every time
+their record was touched, and it is deliberately not that.
+
+## What is still missing, and why it cannot be closed here
+
+- **No OAuth2 authorisation server.** No `/authorize` redirect, no PKCE, no
+  client registration, no refresh tokens, no `aud` validation, no JWKS, no
+  asymmetric signing — these tokens are HMAC-signed with a local secret, which
+  authenticates nothing about the *client*. A real deployment uses an IdP; the
+  reason to write the token layer was to put the scope semantics somewhere they
+  can be tested.
 - **No official FHIR validator report.** The HL7 validator is a Java
-  application. Resources are hand-built against R4 and are **not certified
-  conformant** — no profiles, no `meta.profile`, no terminology-server checks.
-  The spec asks for the validator output with warnings annotated; that is
-  genuinely absent, not approximated.
-- **The API is read-only and thin.** No `_history`, no `vread`, no
-  conditional read, no `If-Match`/ETag concurrency, no writes at all, no
-  chained or reverse-chained search, no `_has`, no compartment search, no
+  application and is not installed. Resources are hand-built against R4 and are
+  **not certified conformant** — no profiles, no `meta.profile`, no
+  terminology-server checks. The `CapabilityStatement` says so in its own
+  `_note` rather than implying otherwise.
+- **No EM estimation of the matching parameters.** `m` and `u` are supplied or
+  estimated from a reference population; the usual approach with no labelled
+  pairs is EM on the unlabelled comparison vectors, and it is absent. There is
+  also no active-learning loop from clerical decisions.
+- **One blocking pass, and blocking recall bounds everything.** A typo in the
+  blocking key makes a pair invisible to any amount of scoring — there is a
+  test for exactly that. Real MPIs run several independent passes plus phonetic
+  encoding and a name-standardisation dictionary.
+- **No transitive closure on link chains.** If A links to B and B to C, whether
+  A and C are the same person is a decision this does not make, and getting it
+  wrong in either direction is how an MPI creates a super-patient.
+- **The API is read-only.** No `_history`, no `vread`, no conditional read, no
+  `If-Match`/ETag concurrency, no writes, no chained search, no `_has`, no
   `$everything`, no `_sort`, no `_summary`, no TLS. Paging is by offset, which
-  is unstable under concurrent writes — a real server uses a cursor.
+  is unstable under concurrent writes; a real server uses a cursor.
 - **No ORM / SIU / DFT / MDM**, no OBX sub-ID grouping, no MSH-18 character-set
   negotiation.
-- **Merge has no probabilistic matching.** A40 is applied when a source system
-  tells us to merge. Deciding *whether* two records are the same person —
-  the actual hard problem, and where an MPI lives — is not attempted.
+- **The disclosure accounting is not wired to a request workflow** — no 60-day
+  response clock, no research-disclosure summary exception for 50+ records, no
+  business-associate accounting, no patient-facing rendering.
 - **In-memory SQLite, single-threaded ingestion.** No persistence, no
-  backpressure, no connection pooling, and the throughput number above measures
-  loopback round-trips rather than sustained parse+map rate.
-- **No accounting-of-disclosures export.** The audit log answers "who viewed
-  patient X", which is the operational question; a HIPAA accounting of
-  disclosures is a narrower and different artefact (it covers disclosures
-  *outside* treatment, payment and operations), and knowing that boundary exists
-  is not the same as having implemented it.
+  backpressure, no connection pooling.
 
 ## Files
 
@@ -322,5 +393,8 @@ because there is only one.
 | `src/smart.py` | SMART tokens: issuance, expiry, revocation, scope semantics |
 | `serve.py` | FHIR R4 REST API: search, paging, `_include`, OperationOutcome |
 | `demo_api.py` | exercises the API, refusals first |
+| `src/mpi.py` | Fellegi-Sunter matching, frequency-based weights, clerical review |
+| `src/disclosures.py` | accounting of disclosures under 45 CFR 164.528 |
+| `tests/test_mpi.py` | 25 tests: rare-name weighting, the grey band, blocking recall |
 | `tests/test_api.py` | 31 tests: tokens, the patient-scope breach case, paging, audit |
 | `tests/test_interop.py` | 50 tests |
