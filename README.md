@@ -1,4 +1,4 @@
-# SE-1 — HL7 v2 → FHIR interop service — complete
+# SE-1 — HL7 v2 → FHIR interop service — working system, 9 known gaps
 
 Real MLLP over TCP, a hand-rolled v2 parser that survives the mess, FHIR R4
 resources, and a PHI access audit log the application cannot write around.
