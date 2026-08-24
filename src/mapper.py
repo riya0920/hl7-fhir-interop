@@ -124,10 +124,37 @@ def map_patient(msg, result):
                 "system": "http://terminology.hl7.org/CodeSystem/v2-0203",
                 "code": "MR", "display": "Medical record number"}]},
         }],
-        "name": [{"use": "official", "family": family,
-                  "given": [g for g in (given, middle) if g]}],
         "gender": gender,
     }
+
+    # NAME IS OMITTED ENTIRELY WHEN PID-5 CARRIES NOTHING.
+    #
+    # The obvious version of this built the HumanName unconditionally, which
+    # produced `{"use": "official", "family": "", "given": []}` for a sparse
+    # PID. That is not conformant R4 on two counts: the `string` type requires
+    # at least one non-blank character, so `family: ""` is invalid; and an
+    # empty repeating element must be absent rather than `[]`.
+    #
+    # It is also wrong in a way that matters downstream. An empty HumanName
+    # asserts "this patient has a name, and it is blank"; a receiver has to
+    # decide what to display for it, and some will happily render a blank.
+    # ABSENCE says "the source told us nothing", which is the true statement.
+    #
+    # Found by validating the mapper output against the R4B models -- the
+    # hand-built resources had never been checked against a FHIR schema.
+    given_names = [g for g in (given, middle) if g]
+    if family or given_names:
+        name = {"use": "official"}
+        if family:
+            name["family"] = family
+        if given_names:
+            name["given"] = given_names
+        patient["name"] = [name]
+    else:
+        result.warnings.append(
+            "PID-5 carries no name; Patient.name omitted rather than emitted "
+            "empty, because an empty HumanName asserts a blank name rather "
+            "than an unknown one")
     dob = _ts(pid.field(7))
     if dob:
         patient["birthDate"] = dob[:10]

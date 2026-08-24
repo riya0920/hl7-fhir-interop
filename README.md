@@ -7,7 +7,8 @@ resources, and a PHI access audit log the application cannot write around.
 python run_demo.py         # MLLP feed -> parse -> map -> store -> search -> audit
 python serve.py --demo     # the FHIR API, and every refusal
 python serve.py            # serve FHIR on :8086
-python -m pytest tests -q  # 106 tests
+python -m pytest tests -q  # 112 tests
+python validate_conformance.py  # R4B validation + v2 cross-check -> docs/
 ```
 
 Offline, ~1 second. No dependencies outside the standard library.
@@ -342,6 +343,67 @@ The six-year lookback is enforced, and the accounting **states its own scope**:
 a list headed only "disclosures" invites the reader to conclude it is every time
 their record was touched, and it is deliberately not that.
 
+## The resources are validated against a real FHIR schema
+
+The gap list said the resources were "hand-built against R4 and not certified
+conformant". The Java validator is still absent, so certification is still
+blocked — but that phrasing was covering something more basic: **the resources
+had never been checked against any FHIR schema at all.**
+
+`validate_conformance.py` checks every resource the mapper emits against the
+`fhir.resources` **R4B** models:
+
+| | |
+|---|---|
+| resources validated | **28** |
+| by type | `Encounter`=10, `Observation`=5, `Patient`=13 |
+| failures | **0** |
+
+### Mind the version — this one is a trap
+
+`fhir.resources` defaults to **R5**, where `Encounter.class` became a list and
+`period` became `actualPeriod`. Validating R4 resources against the R5 models
+fails **every Encounter**, and reading those as bugs would be wrong. A test
+pins this, so the audit can never be "fixed" by mangling the resources to
+satisfy the wrong version.
+
+### It found a real bug
+
+`map_patient` built the `HumanName` unconditionally, so a sparse PID produced:
+
+```json
+"name": [{"use": "official", "family": "", "given": []}]
+```
+
+Not conformant R4 on two counts: `string` requires at least one non-blank
+character, and an empty repeating element must be **absent**, not `[]`.
+
+It is also wrong in a way that matters downstream. An empty `HumanName` asserts
+*"this patient has a name, and it is blank"* — a receiver has to decide what to
+render, and some will happily display a blank. **Absence** says *"the source
+told us nothing"*, which is the true statement.
+
+`Patient.name` is now omitted when PID-5 carries nothing, with a warning that
+says why. **The existing 106 tests did not catch this and structurally could
+not** — `test_interop.py` snapshots the mapper's own output, so a wrong shape
+is recorded as the expected one.
+
+## The v2 parser is cross-checked against `python-hl7`
+
+12 messages, agreeing on PID-3.1 and PID-5.1, **0 disagreements**. Two
+differences surfaced that are *not* disagreements, and both are worth naming:
+
+- **Escapes are a layering choice.** `python-hl7` returns the raw field and
+  unescapes on demand; this parser unescapes at parse time, because every
+  caller here wants the decoded value. `SMITH \T\ JONES` is `SMITH & JONES`
+  once the subcomponent-separator escape is decoded. The audit applies
+  `unescape` to the reference first, otherwise it measures the layer rather
+  than the parse.
+- **Absent fields.** `python-hl7` raises `IndexError` for a PID field that is
+  not present; this parser returns an empty string. Neither is wrong, but that
+  difference is exactly the kind that becomes a 500 on a real feed, so it is
+  recorded rather than smoothed over.
+
 ## What is still missing, and why it cannot be closed here
 
 - **No OAuth2 authorisation server.** No `/authorize` redirect, no PKCE, no
@@ -351,10 +413,12 @@ their record was touched, and it is deliberately not that.
   reason to write the token layer was to put the scope semantics somewhere they
   can be tested.
 - **No official FHIR validator report.** The HL7 validator is a Java
-  application and is not installed. Resources are hand-built against R4 and are
-  **not certified conformant** — no profiles, no `meta.profile`, no
-  terminology-server checks. The `CapabilityStatement` says so in its own
-  `_note` rather than implying otherwise.
+  application and there is **no JRE on this machine**, so certification stays
+  blocked. Resources are now validated against the **R4B schema models** (see
+  above) — but that is a floor, not conformance: no profiles, no
+  `meta.profile`, no terminology-server checks, no invariants beyond what the
+  models encode. A resource can be structurally perfect and still say something
+  clinically wrong. The `CapabilityStatement` says so in its own `_note`.
 - **No EM estimation of the matching parameters.** `m` and `u` are supplied or
   estimated from a reference population; the usual approach with no labelled
   pairs is EM on the unlabelled comparison vectors, and it is absent. There is
@@ -395,6 +459,8 @@ their record was touched, and it is deliberately not that.
 | `demo_api.py` | exercises the API, refusals first |
 | `src/mpi.py` | Fellegi-Sunter matching, frequency-based weights, clerical review |
 | `src/disclosures.py` | accounting of disclosures under 45 CFR 164.528 |
+| `validate_conformance.py` | R4B validation + python-hl7 cross-check; found the empty-name bug |
+| `tests/test_conformance.py` | 6 tests, incl. one pinning the R4-vs-R5 trap |
 | `tests/test_mpi.py` | 25 tests: rare-name weighting, the grey band, blocking recall |
 | `tests/test_api.py` | 31 tests: tokens, the patient-scope breach case, paging, audit |
 | `tests/test_interop.py` | 50 tests |
