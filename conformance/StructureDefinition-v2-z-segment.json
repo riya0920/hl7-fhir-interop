@@ -1,0 +1,59 @@
+{
+  "resourceType": "StructureDefinition",
+  "id": "v2zsegment",
+  "url": "urn:healthcare-hm:fhir:extension:v2-z-segment",
+  "version": "1.0.0",
+  "name": "V2ZSegment",
+  "title": "HL7 v2 Z-segment content",
+  "status": "active",
+  "description": "Carries the raw content of a site-defined HL7 v2 Z-segment that has no standard FHIR representation. Z-segments are by definition local, so no mapping can be specified in advance; preserving them verbatim is the only lossless option, and dropping them silently loses site-specific data the sender considered worth transmitting.",
+  "fhirVersion": "4.0.1",
+  "kind": "complex-type",
+  "abstract": false,
+  "context": [
+    {
+      "type": "element",
+      "expression": "Patient"
+    },
+    {
+      "type": "element",
+      "expression": "Encounter"
+    }
+  ],
+  "type": "Extension",
+  "baseDefinition": "http://hl7.org/fhir/StructureDefinition/Extension",
+  "derivation": "constraint",
+  "differential": {
+    "element": [
+      {
+        "id": "Extension",
+        "path": "Extension",
+        "short": "HL7 v2 Z-segment content",
+        "definition": "Carries the raw content of a site-defined HL7 v2 Z-segment that has no standard FHIR representation. Z-segments are by definition local, so no mapping can be specified in advance; preserving them verbatim is the only lossless option, and dropping them silently loses site-specific data the sender considered worth transmitting.",
+        "min": 0,
+        "max": "*"
+      },
+      {
+        "id": "Extension.extension",
+        "path": "Extension.extension",
+        "max": "0"
+      },
+      {
+        "id": "Extension.url",
+        "path": "Extension.url",
+        "fixedUri": "urn:healthcare-hm:fhir:extension:v2-z-segment"
+      },
+      {
+        "id": "Extension.value[x]",
+        "path": "Extension.value[x]",
+        "min": 1,
+        "max": "1",
+        "type": [
+          {
+            "code": "string"
+          }
+        ]
+      }
+    ]
+  }
+}

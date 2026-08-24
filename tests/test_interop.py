@@ -147,8 +147,22 @@ def test_mrn_carries_a_system_uri():
     pat = _map("A01_clean").resources[0]
     ident = pat["identifier"][0]
     assert ident["value"] == "1000001"
-    assert ident["system"] == "urn:oid:MAIN_HOSP"
     assert ident["type"]["coding"][0]["code"] == "MR"
+    # NOT urn:oid:MAIN_HOSP. This test used to assert exactly that, which
+    # pinned a bug rather than a behaviour -- MAIN_HOSP is a local mnemonic,
+    # not an OID, and `urn:oid:MAIN_HOSP` is malformed. The official HL7
+    # validator flagged it in 12 of 28 resources.
+    assert ident["system"] ==         "urn:healthcare-hm:v2-assigning-authority:MAIN_HOSP"
+
+
+def test_a_real_oid_assigning_authority_still_becomes_urn_oid():
+    """The fix must not throw away the case it was built for: a genuine OID
+    in PID-3.4 is still expressed as `urn:oid:`."""
+    assert mapper._assigning_authority_system("2.16.840.1.113883.19.5") ==         "urn:oid:2.16.840.1.113883.19.5"
+    assert mapper._assigning_authority_system("MAIN_HOSP").startswith(
+        "urn:healthcare-hm:")
+    assert mapper._is_oid("1.2.840.10008") is True
+    assert mapper._is_oid("MAIN_HOSP") is False
 
 
 def test_missing_assigning_authority_falls_back_and_warns():

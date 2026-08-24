@@ -1,0 +1,55 @@
+{
+  "resourceType": "StructureDefinition",
+  "id": "v2pid8original",
+  "url": "urn:healthcare-hm:fhir:extension:v2-pid8-original",
+  "version": "1.0.0",
+  "name": "V2Pid8Original",
+  "title": "Original HL7 v2 PID-8 administrative sex code",
+  "status": "active",
+  "description": "Preserves the value transmitted in PID-8 when it has no exact FHIR administrative-gender equivalent. HL7 v2 table 0001 includes A (ambiguous), N (not applicable) and O (other), none of which map cleanly onto FHIR's male|female|other|unknown. Mapping them to 'unknown' loses the distinction between 'we do not know' and 'the sender told us something FHIR cannot express'.",
+  "fhirVersion": "4.0.1",
+  "kind": "complex-type",
+  "abstract": false,
+  "context": [
+    {
+      "type": "element",
+      "expression": "Patient.gender"
+    }
+  ],
+  "type": "Extension",
+  "baseDefinition": "http://hl7.org/fhir/StructureDefinition/Extension",
+  "derivation": "constraint",
+  "differential": {
+    "element": [
+      {
+        "id": "Extension",
+        "path": "Extension",
+        "short": "Original HL7 v2 PID-8 administrative sex code",
+        "definition": "Preserves the value transmitted in PID-8 when it has no exact FHIR administrative-gender equivalent. HL7 v2 table 0001 includes A (ambiguous), N (not applicable) and O (other), none of which map cleanly onto FHIR's male|female|other|unknown. Mapping them to 'unknown' loses the distinction between 'we do not know' and 'the sender told us something FHIR cannot express'.",
+        "min": 0,
+        "max": "*"
+      },
+      {
+        "id": "Extension.extension",
+        "path": "Extension.extension",
+        "max": "0"
+      },
+      {
+        "id": "Extension.url",
+        "path": "Extension.url",
+        "fixedUri": "urn:healthcare-hm:fhir:extension:v2-pid8-original"
+      },
+      {
+        "id": "Extension.value[x]",
+        "path": "Extension.value[x]",
+        "min": 1,
+        "max": "1",
+        "type": [
+          {
+            "code": "code"
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -46,8 +46,20 @@ MRN_SYSTEM_DEFAULT = "urn:oid:2.16.840.1.113883.19.5.99999.1"
 LOINC = "http://loinc.org"
 V2_TABLE_0001 = "http://terminology.hl7.org/CodeSystem/v2-0001"
 INTERPRETATION = "http://terminology.hl7.org/CodeSystem/v3-ObservationInterpretation"
-Z_EXTENSION_URL = "http://example.org/fhir/StructureDefinition/v2-z-segment"
-SEX_EXTENSION_URL = "http://example.org/fhir/StructureDefinition/v2-pid8-original"
+# EXTENSION CANONICALS ARE URNs, NOT example.org URLs.
+#
+# The official HL7 validator rejects example.org outright: "Example URLs are
+# not allowed in this context". That is not pedantry -- an extension canonical
+# is an identity, and example.org is reserved for documentation, so an
+# extension published under it can never be resolved by anybody.
+#
+# A URN under a namespace this project controls is honest: it is unambiguous,
+# it is not pretending to be dereferenceable, and it does not squat on a
+# reserved domain. The validator still reports that the StructureDefinition
+# cannot be FOUND, which is correct and is a separate, larger gap -- publishing
+# definitions needs an implementation guide.
+Z_EXTENSION_URL = "urn:healthcare-hm:fhir:extension:v2-z-segment"
+SEX_EXTENSION_URL = "urn:healthcare-hm:fhir:extension:v2-pid8-original"
 
 GENDER_MAP = {"M": "male", "F": "female", "O": "other", "U": "unknown",
               "A": "other", "N": "other", "": "unknown"}
@@ -88,6 +100,36 @@ def _ts(v2ts):
     return out + "Z"
 
 
+def _is_oid(value):
+    """A dotted-numeric OID, per ISO/IEC 8824. `MAIN_HOSP` is not one."""
+    parts = str(value).split(".")
+    return len(parts) > 1 and all(p.isdigit() for p in parts)
+
+
+def _assigning_authority_system(assigning):
+    """Turn HL7 v2 PID-3.4 into an identifier system URI.
+
+    THE OLD VERSION WRAPPED EVERYTHING IN `urn:oid:`. HL7 v2 assigning
+    authorities are very often local mnemonics -- `MAIN_HOSP`, `WEST_CAMPUS` --
+    and `urn:oid:MAIN_HOSP` is not a valid OID URN. The official HL7 validator
+    flags it ("OIDs must be valid"), and it was the single most common error in
+    this project's output: 12 of 28 resources.
+
+    It matters beyond conformance. An identifier system is what makes two MRNs
+    comparable or not; a malformed one silently makes every identifier from
+    that facility incomparable with anything else, including itself under a
+    different spelling.
+
+    A non-OID authority now becomes a URN in a namespace this project owns,
+    which is a real, stable, distinguishable system URI.
+    """
+    if not assigning:
+        return MRN_SYSTEM_DEFAULT
+    if _is_oid(assigning):
+        return f"urn:oid:{assigning}"
+    return f"urn:healthcare-hm:v2-assigning-authority:{assigning}"
+
+
 def _z_extensions(msg):
     return [{"url": Z_EXTENSION_URL,
              "valueString": seg.name + "|" + "|".join(seg._fields)}
@@ -106,7 +148,7 @@ def map_patient(msg, result):
         result.warnings.append(
             f"PID-3.4 assigning authority absent for MRN {mrn!r}; "
             f"defaulting to the configured namespace")
-    system = f"urn:oid:{assigning}" if assigning else MRN_SYSTEM_DEFAULT
+    system = _assigning_authority_system(assigning)
 
     family = pid.component(5, 1)
     given = pid.component(5, 2)
@@ -240,9 +282,22 @@ def map_observations(msg, patient_id, encounter_id, result):
             "id": f"obs-{msg.control_id}-{i}",
             "status": {"F": "final", "P": "preliminary", "C": "corrected",
                        "X": "cancelled"}.get(status_code, "unknown"),
+            # `coding.display` BELONGS TO THE CODE SYSTEM, NOT TO THE MESSAGE.
+            #
+            # OBX-3.2 carries the sending system's label -- "GLUCOSE",
+            # "SODIUM". Copying it into `coding.display` asserts that LOINC
+            # 2345-7 is displayed as "GLUCOSE", which LOINC does not say; its
+            # display is "Glucose [Mass/volume] in Serum or Plasma". The
+            # official HL7 validator catches this as a terminology error, and
+            # no schema check can, because the JSON is structurally perfect.
+            #
+            # The v2 label is not thrown away -- `text` is exactly the field
+            # for "what the source actually said", and keeping it there
+            # preserves the provenance without making a false claim about the
+            # code system.
             "code": {"coding": [{
                 "system": LOINC if system in ("LN", "LOINC", "") else system,
-                "code": code, "display": display}], "text": display or code},
+                "code": code}], "text": display or code},
             "subject": {"reference": f"Patient/{patient_id}"},
         }
         if encounter_id:
@@ -264,8 +319,8 @@ def map_observations(msg, patient_id, encounter_id, result):
                     f"emitted as valueString")
         elif value_type == "CE":
             obs["valueCodeableConcept"] = {
-                "coding": [{"code": obx.component(5, 1),
-                            "display": obx.component(5, 2)}],
+                # same reasoning as above: the v2 label goes in `text`
+                "coding": [{"code": obx.component(5, 1)}],
                 "text": obx.component(5, 2) or obx.component(5, 1)}
         elif raw_value:
             obs["valueString"] = raw_value

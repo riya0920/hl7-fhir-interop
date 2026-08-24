@@ -7,7 +7,8 @@ resources, and a PHI access audit log the application cannot write around.
 python run_demo.py         # MLLP feed -> parse -> map -> store -> search -> audit
 python serve.py --demo     # the FHIR API, and every refusal
 python serve.py            # serve FHIR on :8086
-python -m pytest tests -q  # 112 tests
+python -m pytest tests -q  # 126 tests (add -m 'not slow' to skip the validator)
+python run_hl7_validator.py     # official HL7 validator -> docs/
 python validate_conformance.py  # R4B validation + v2 cross-check -> docs/
 ```
 
@@ -404,6 +405,70 @@ differences surfaced that are *not* disagreements, and both are worth naming:
   difference is exactly the kind that becomes a 500 on a real feed, so it is
   recorded rather than smoothed over.
 
+## The official HL7 validator runs, and every resource passes
+
+The gap list said this was blocked because *"the HL7 validator is a Java
+application"*. It is — and Java is a free download that was never attempted.
+See [`TOOLCHAIN.md`](TOOLCHAIN.md).
+
+```bash
+python run_hl7_validator.py
+```
+
+| | |
+|---|---|
+| resources validated | **28** |
+| clean | **28** |
+| errors | **0** |
+| warnings | 34 (all `dom-6` narrative, a Best Practice recommendation) |
+
+It got there from **24 errors**, in three classes — every one of which the R4B
+schema check passed, because the JSON was structurally perfect in all of them.
+
+### 1. `urn:oid:MAIN_HOSP` — 12 of 28 resources
+
+HL7 v2 assigning authorities are usually local mnemonics (`MAIN_HOSP`,
+`WEST_CAMPUS`), and the mapper wrapped every one in `urn:oid:` regardless.
+
+This matters well past conformance. **An identifier system is what makes two
+MRNs comparable or not.** A malformed one silently makes every identifier from
+that facility incomparable with anything else — including itself under a
+different spelling. `_assigning_authority_system` now emits `urn:oid:` only for
+something that actually is an OID.
+
+One existing test asserted `ident["system"] == "urn:oid:MAIN_HOSP"` — it was
+**pinning the bug**, and has been corrected.
+
+### 2. `http://example.org/…` extension canonicals — 9 of 28
+
+example.org is reserved for documentation. An extension canonical is an
+**identity**, so one published under a reserved domain can never be resolved by
+anybody, and the validator rejects it outright.
+
+### 3. `coding.display` = "GLUCOSE" for LOINC `2345-7`
+
+LOINC's display for that code is *"Glucose [Mass/volume] in Serum or Plasma"*.
+The mapper copied the v2 OBX-3.2 label into a field that belongs to the **code
+system**, asserting something LOINC does not say.
+
+**This is terminology validation, and no amount of schema checking reaches
+it.** The v2 label is not lost — it moved to `code.text`, which is exactly the
+field for *what the source actually said*.
+
+### The extensions are now properly defined
+
+Moving off example.org surfaced a different error: the extension *"could not be
+found"* — correct, because nothing resolved the canonical. `conformance/` now
+carries real `StructureDefinition` resources for both, passed with `-ig`:
+
+- `urn:healthcare-hm:fhir:extension:v2-z-segment` — site-defined Z-segment
+  content, which by definition has no standard mapping
+- `urn:healthcare-hm:fhir:extension:v2-pid8-original` — the original PID-8
+  code, preserving the difference between *"we do not know"* and *"the sender
+  told us something FHIR cannot express"*
+
+Nine of the fourteen new tests need no Java at all and always run.
+
 ## What is still missing, and why it cannot be closed here
 
 - **No OAuth2 authorisation server.** No `/authorize` redirect, no PKCE, no
@@ -412,13 +477,15 @@ differences surfaced that are *not* disagreements, and both are worth naming:
   authenticates nothing about the *client*. A real deployment uses an IdP; the
   reason to write the token layer was to put the scope semantics somewhere they
   can be tested.
-- **No official FHIR validator report.** The HL7 validator is a Java
-  application and there is **no JRE on this machine**, so certification stays
-  blocked. Resources are now validated against the **R4B schema models** (see
-  above) — but that is a floor, not conformance: no profiles, no
-  `meta.profile`, no terminology-server checks, no invariants beyond what the
-  models encode. A resource can be structurally perfect and still say something
-  clinically wrong. The `CapabilityStatement` says so in its own `_note`.
+- **No profiles are asserted.** The official HL7 validator now runs and every
+  resource passes with **zero errors** (see above) — but that is *base R4*
+  conformance. No US Core, no `meta.profile`, no terminology server, and
+  nothing checks the mapping's clinical fidelity. A resource can be perfectly
+  conformant and still be clinically wrong.
+- **No resource narrative.** The validator's remaining 34 warnings are all
+  `dom-6` ("a resource should have narrative"), a Best Practice recommendation.
+  Generating narrative for every resource is real work and is named here rather
+  than faked.
 - **No EM estimation of the matching parameters.** `m` and `u` are supplied or
   estimated from a reference population; the usual approach with no labelled
   pairs is EM on the unlabelled comparison vectors, and it is absent. There is
@@ -460,6 +527,9 @@ differences surfaced that are *not* disagreements, and both are worth naming:
 | `src/mpi.py` | Fellegi-Sunter matching, frequency-based weights, clerical review |
 | `src/disclosures.py` | accounting of disclosures under 45 CFR 164.528 |
 | `validate_conformance.py` | R4B validation + python-hl7 cross-check; found the empty-name bug |
+| `run_hl7_validator.py` | official HL7 validator; found all three error classes |
+| `conformance/` | StructureDefinitions for the two v2 extensions |
+| `tests/test_hl7_validator.py` | 14 tests; 13 need no Java |
 | `tests/test_conformance.py` | 6 tests, incl. one pinning the R4-vs-R5 trap |
 | `tests/test_mpi.py` | 25 tests: rare-name weighting, the grey band, blocking recall |
 | `tests/test_api.py` | 31 tests: tokens, the patient-scope breach case, paging, audit |
