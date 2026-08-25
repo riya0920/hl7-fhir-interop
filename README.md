@@ -7,7 +7,7 @@ resources, and a PHI access audit log the application cannot write around.
 python run_demo.py         # MLLP feed -> parse -> map -> store -> search -> audit
 python serve.py --demo     # the FHIR API, and every refusal
 python serve.py            # serve FHIR on :8086
-python -m pytest tests -q  # 172 tests (add -m 'not slow' to skip the validator)
+python -m pytest tests -q  # 191 tests (add -m 'not slow' to skip the validator)
 python run_em.py                # estimate m/u from the data -> docs/
 python run_hl7_validator.py     # official HL7 validator -> docs/
 python validate_conformance.py  # R4B validation + v2 cross-check -> docs/
@@ -679,6 +679,53 @@ because there was never a resolvable code to lose. Unknown v2 mnemonics become
 a namespaced URN rather than being passed through raw — a bare `L` is not a URI,
 and emitting it as one is the same class of error as `urn:oid:MAIN_HOSP`.
 
+## An accounting is a process, not a list
+
+`disclosures.accounting()` produces the list an individual is entitled to. The
+right in **45 CFR 164.528** is not a list — it is a process with deadlines,
+limits and exceptions, and an entity that can produce a perfect list and cannot
+show it responded in time has still failed.
+
+**The 60-day clock.** A request carries its due date from the moment it is
+logged, because a deadline that has to be derived on demand is a deadline
+nobody is watching. One extension of 30 days is permitted; a second is refused,
+and so is a *silent* one — the regulation requires written notice with a reason,
+so an extension with no reason recorded is not an extension.
+
+**The first one is free.** One accounting per twelve months at no charge.
+Charging for the first is a straightforward violation, and it is easy to get
+backwards because *"charge unless told otherwise"* is the natural
+implementation and is exactly wrong. `respond()` refuses an unlawful fee rather
+than warning about it.
+
+**The research summary exception**, 164.528(b)(4): 50 or more research
+disclosures may be given as a summary of protocols rather than itemised.
+
+> **The threshold is per protocol, not per request** — the detail most easily
+> got wrong. Two protocols of 30 records each do **not** qualify, and treating
+> them as 60 would replace an itemisation the individual is entitled to with a
+> summary they are not obliged to accept.
+
+**Business associates.** Disclosures made by a BA on the entity's behalf are
+the *entity's* to account for, so an accounting covering only what this system
+did is incomplete by construction — and incomplete in a direction nobody
+notices, because the list still looks like a list. Overdue BAs surface as
+`completeness_caveats`, kept separate from `excludes`: an exclusion is
+something deliberately left out, a BA gap is something that may be missing
+without anyone knowing.
+
+### Building it found a field doing two jobs
+
+The summary exception first grouped on `basis` — and `basis` is auto-filled
+from the purpose classification when the caller supplies none. So sixty research
+disclosures with **no protocol recorded** all shared the string *"research is
+accountable…"* and were summarised together under it.
+
+That is the exception firing where it does not apply. A `protocol` column now
+exists, and unlike `basis` it is **never auto-filled**: a research disclosure
+with no protocol genuinely has none, stays itemised, and is not folded into an
+"other" bucket.
+
 ## What is still missing, and why it cannot be closed here
 
 - **No OAuth2 authorisation server.** No `/authorize` redirect, no PKCE, no
@@ -721,9 +768,12 @@ and emitting it as one is the same class of error as `urn:oid:MAIN_HOSP`.
   is unstable under concurrent writes; a real server uses a cursor.
 - **No ORM / SIU / DFT / MDM**, no OBX sub-ID grouping, no MSH-18 character-set
   negotiation.
-- **The disclosure accounting is not wired to a request workflow** — no 60-day
-  response clock, no research-disclosure summary exception for 50+ records, no
-  business-associate accounting, no patient-facing rendering.
+- **No patient-facing rendering of the accounting, and no identity proofing.**
+  The workflow produces the response object (see above); turning it into
+  something a patient receives — a document, a portal view, delivery, a fee
+  schedule, an appeal path — is not built. Nor is verifying that the requester
+  is who they say they are, which is the step that actually protects the
+  record.
 - **In-memory SQLite, single-threaded ingestion.** No persistence, no
   backpressure, no connection pooling.
 
@@ -751,6 +801,8 @@ and emitting it as one is the same class of error as `urn:oid:MAIN_HOSP`.
 | `run_em.py` | plant-and-recover, then does it actually match better |
 | `src/blocking.py` | four blocking passes, and closure that refuses super-patients |
 | `src/narrative.py` | generated narrative, with escaping and a drift check |
+| `src/disclosure_requests.py` | the 60-day clock, the fee rule, the summary exception |
+| `tests/test_disclosure_requests.py` | 19 tests, no Java needed |
 | `tests/test_narrative.py` | 13 tests incl. a hostile name |
 | `tests/test_blocking.py` | 17 tests, no reference library needed |
 | `tests/test_em.py` | 16 tests, no reference library needed |

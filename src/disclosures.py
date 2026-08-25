@@ -104,7 +104,21 @@ CREATE TABLE IF NOT EXISTS disclosure (
     recipient_address TEXT,
     description    TEXT NOT NULL,
     accountable    INTEGER NOT NULL,
-    basis          TEXT
+    basis          TEXT,
+    -- THE RESEARCH PROTOCOL GETS ITS OWN COLUMN.
+    --
+    -- It used to be squeezed into `basis`, which already holds the LEGAL
+    -- basis and is auto-filled from the purpose classification when the
+    -- caller supplies nothing. So `basis` was doing two jobs, and the
+    -- 164.528(b)(4) summary grouped on it -- which meant sixty research
+    -- disclosures with no protocol recorded all shared the auto-filled
+    -- string "research is accountable..." and were summarised together
+    -- under it, as if they were one protocol.
+    --
+    -- That is the summary exception firing when it does not apply, which
+    -- replaces an itemisation the individual is entitled to with a summary
+    -- they are not obliged to accept.
+    protocol       TEXT
 );
 """
 
@@ -138,15 +152,23 @@ def classify(purpose):
 
 
 def record(con, *, patient_id, purpose, recipient, description,
-           disclosed_at=None, recipient_address=None, basis=None):
+           disclosed_at=None, recipient_address=None, basis=None,
+           protocol=None):
+    """Record a disclosure.
+
+    `basis` is the LEGAL basis and is auto-filled from the purpose when the
+    caller gives none. `protocol` is the research protocol and is NEVER
+    auto-filled -- a research disclosure with no protocol recorded genuinely
+    has none, and the 164.528(b)(4) summary must not group by a placeholder.
+    """
     accountable, reason = classify(purpose)
     when = disclosed_at or date.today().isoformat()
     con.execute(
         "INSERT INTO disclosure (patient_id, disclosed_at, purpose, recipient, "
-        "recipient_address, description, accountable, basis) "
-        "VALUES (?,?,?,?,?,?,?,?)",
+        "recipient_address, description, accountable, basis, protocol) "
+        "VALUES (?,?,?,?,?,?,?,?,?)",
         (patient_id, str(when), purpose.lower(), recipient, recipient_address,
-         description, int(accountable), basis or reason))
+         description, int(accountable), basis or reason, protocol))
     return {"accountable": accountable, "reason": reason}
 
 
@@ -163,7 +185,7 @@ def accounting(con, patient_id, as_of=None, lookback_years=LOOKBACK_YEARS):
               - timedelta(days=365 * lookback_years)).date().isoformat()
     rows = con.execute(
         "SELECT disclosed_at, purpose, recipient, recipient_address, "
-        "description, basis FROM disclosure WHERE patient_id=? AND "
+        "description, basis, protocol FROM disclosure WHERE patient_id=? AND "
         "accountable=1 AND disclosed_at >= ? AND disclosed_at <= ? "
         "ORDER BY disclosed_at", (patient_id, cutoff, str(as_of))).fetchall()
     excluded = con.execute(
@@ -176,7 +198,8 @@ def accounting(con, patient_id, as_of=None, lookback_years=LOOKBACK_YEARS):
                    "years": lookback_years},
         "disclosures": [
             {"date": r[0], "purpose": r[1], "recipient": r[2],
-             "recipient_address": r[3], "description": r[4], "basis": r[5]}
+             "recipient_address": r[3], "description": r[4], "basis": r[5],
+             "protocol": r[6]}
             for r in rows],
         "n_accountable": len(rows),
         "n_excluded_from_this_accounting": excluded,
