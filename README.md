@@ -504,22 +504,38 @@ structure and realistic corruption, EM seeing only the comparison vectors.
 
 | | default | EM + **old** thresholds | EM + **FS** thresholds |
 |---|---|---|---|
-| precision | 0.9831 | 1.0000 | 0.9708 |
-| recall | 0.7945 | **0.5959** | **0.9110** |
-
-The middle column says *EM is worse* — recall falls 20 points. **It is not.**
+| precision | 1.0000 | 1.0000 | 1.0000 |
+| recall | 0.8553 | 0.8994 | **0.9308** |
 
 A Fellegi-Sunter threshold is a number of **bits of log-likelihood ratio**, and
 that ratio is computed from `m` and `u`. Re-estimating the parameters moves
-every score, so a cut-off calibrated for the old parameters lands somewhere else
-entirely on the new curve. **Thresholds belong to the parameters.**
+every score, so a cut-off calibrated for the old parameters lands somewhere
+else on the new curve. **Thresholds belong to the parameters.**
 
-`em.thresholds_for()` does what the framework actually prescribes — choose the
-two cut-offs to *bound the two error rates*, using the fitted model for the
-probabilities. With that, recall goes to **0.911** for about a point of
-precision. The asymmetry stays deliberate: a false link is a patient-safety
-event and a false non-link fragments a chart, so the two rates are separate
-arguments rather than one number.
+`em.thresholds_for()` does what the framework actually prescribes — choose both
+cut-offs to *bound the two error rates*, using the fitted model for the
+probabilities. That gives the best recall of the three arms. The asymmetry
+stays deliberate: a false link is a patient-safety event and a false non-link
+fragments a chart, so the two rates are separate arguments rather than one
+number.
+
+### A correction worth reading
+
+An earlier version of this table came from a fixture with **fourteen
+surnames**, and showed the middle column *losing* 20 points of recall — which
+was written up as "keeping the old thresholds is worse". Making the name pool
+realistic (for the blocking work below) changed the population, and on the new
+one the old thresholds land slightly **better** than the defaults instead.
+
+The direction was never the property. **That re-estimating the parameters moves
+every score is the property; which way it moves is a fact about the data.** The
+test now asserts that it moves, not which way — and separately that the
+FS-derived thresholds beat both alternatives, which held on both fixtures.
+
+This is the second time in this portfolio a number measured on one fixture got
+written up as a property of a method. It is a cheap mistake to make and an easy
+one to catch, provided the tests assert the mechanism rather than the
+measurement.
 
 ### Three ways this goes wrong, all handled
 

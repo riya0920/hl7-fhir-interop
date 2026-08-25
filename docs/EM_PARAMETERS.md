@@ -33,10 +33,10 @@ The labels are used **only to score the outcome**.
 
 | | default | EM + **old** thresholds | EM + **FS** thresholds |
 |---|---|---|---|
-| true links | 116 | 87 | 133 |
-| false links | 2 | 0 | 4 |
-| precision | 0.9831 | 1.0000 | 0.9708 |
-| recall | 0.7945 | 0.5959 | 0.9110 |
+| true links | 136 | 143 | 148 |
+| false links | 0 | 0 | 0 |
+| precision | 1.0000 | 1.0000 | 1.0000 |
+| recall | 0.8553 | 0.8994 | 0.9308 |
 
 ### The two-arm comparison was misleading, and that is the finding
 
