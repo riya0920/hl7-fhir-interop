@@ -7,7 +7,7 @@ resources, and a PHI access audit log the application cannot write around.
 python run_demo.py         # MLLP feed -> parse -> map -> store -> search -> audit
 python serve.py --demo     # the FHIR API, and every refusal
 python serve.py            # serve FHIR on :8086
-python -m pytest tests -q  # 142 tests (add -m 'not slow' to skip the validator)
+python -m pytest tests -q  # 159 tests (add -m 'not slow' to skip the validator)
 python run_em.py                # estimate m/u from the data -> docs/
 python run_hl7_validator.py     # official HL7 validator -> docs/
 python validate_conformance.py  # R4B validation + v2 cross-check -> docs/
@@ -544,6 +544,69 @@ Agreement on a full date of birth between two random people* is *that rare —
 which is the whole reason the field carries weight. A check that fires on a
 correct fit trains people to ignore it.)*
 
+## Blocking recall, and refusing to build a super-patient
+
+Two gaps that turn out to be the same gap from opposite ends. **Blocking**
+decides which pairs are ever *compared*; **transitive closure** decides which
+comparisons are allowed to *combine*. One bounds recall from below, the other
+threatens precision from above, and no amount of scoring fixes either.
+
+### Blocking recall is a ceiling nothing downstream can lift
+
+The single default key is *(surname initial, birth year)*. A typo in either
+field puts two records in different blocks and they are never compared.
+
+The fix is not a cleverer single key — every key depends on a field, and that
+field can be wrong. It is **several independent keys**, chosen so a corruption
+that defeats one does not defeat the others:
+
+| pass | survives |
+|---|---|
+| surname initial + birth year | *the original — defeated by a surname typo or wrong year* |
+| soundex(surname) + sex | most surname typos |
+| exact birth date | every name error |
+| postcode + given initial | surname **and** date errors |
+
+| | pairs proposed | blocking recall |
+|---|---|---|
+| single pass | 481 | 0.9308 |
+| **four passes** | 3,282 | **1.0000** |
+
+A pair is a candidate if **any** pass proposes it, so recall is monotone in the
+number of passes and the cost is compute rather than correctness. Oversized
+blocks are dropped and **reported** — block size is quadratic in pair count, so
+one 10,000-record block proposes fifty million pairs while adding almost no
+recall, and a block that large means the key has stopped discriminating.
+
+*(Getting this demo honest needed a fix to the fixture: a first version used
+fourteen surnames, soundex collapsed the population into 41 blocks, and the
+phonetic pass looked useless when it was the test data that was unrealistic.
+Names are Zipf-distributed, so the pool now has a heavy head and a long tail.)*
+
+### The super-patient
+
+If A links to B and B links to C, is A the same person as C?
+
+Taking the closure blindly is how an MPI swallows a whole family into one
+identity — each link looked reasonable, the chain did not, and the merged
+record then matches even more things. Refusing to close is also wrong: it
+leaves one person as three records, which is the problem an MPI exists to
+solve.
+
+`safe_components` refuses a component showing the signatures of a chain that
+has gone wrong:
+
+- **too large** for the population's duplicate rate
+- **internally contradictory** — two records in the same component actively
+  disagreeing on birth date or sex means the chain passed through a bad link
+- **weakest link** — held together by one barely-above-threshold edge
+
+A missing value is **not** a contradiction; treating absence as disagreement
+would split exactly the sparse records an MPI most needs to join. And a refused
+component is not discarded — it goes to review **as a unit**, which is the
+honest output: *"these five records are probably not all one person, and a
+human needs to say where the chain breaks."*
+
 ## What is still missing, and why it cannot be closed here
 
 - **No OAuth2 authorisation server.** No `/authorize` redirect, no PKCE, no
@@ -567,13 +630,16 @@ correct fit trains people to ignore it.)*
   Real deployments use latent class models with interaction terms or Winkler's
   conditional-dependence variants; this is the standard baseline. There is also
   still no active-learning loop from clerical decisions.
-- **One blocking pass, and blocking recall bounds everything.** A typo in the
-  blocking key makes a pair invisible to any amount of scoring — there is a
-  test for exactly that. Real MPIs run several independent passes plus phonetic
-  encoding and a name-standardisation dictionary.
-- **No transitive closure on link chains.** If A links to B and B to C, whether
-  A and C are the same person is a decision this does not make, and getting it
-  wrong in either direction is how an MPI creates a super-patient.
+- **The blocking passes use Soundex, not a good phonetic encoder.** Soundex is
+  tuned for English surnames, treats the first letter as sacred (so a
+  first-character typo defeats it), and collapses genuinely different names.
+  Double Metaphone or a learned encoder is what a real system uses. There is
+  also no name-standardisation dictionary — nicknames, transliteration
+  variants and compound surnames are all unhandled.
+- **The closure guards are heuristics, not a model.** `max_size`, the strong
+  fields and the weakest-link threshold are policy numbers, not learned ones. A
+  real system tunes them against clerical outcomes, and there is still no
+  active-learning loop feeding those decisions back.
 - **The API is read-only.** No `_history`, no `vread`, no conditional read, no
   `If-Match`/ETag concurrency, no writes, no chained search, no `_has`, no
   `$everything`, no `_sort`, no `_summary`, no TLS. Paging is by offset, which
@@ -608,6 +674,8 @@ correct fit trains people to ignore it.)*
 | `conformance/` | StructureDefinitions for the two v2 extensions |
 | `src/em.py` | EM for m/u, plus thresholds derived from the fit |
 | `run_em.py` | plant-and-recover, then does it actually match better |
+| `src/blocking.py` | four blocking passes, and closure that refuses super-patients |
+| `tests/test_blocking.py` | 17 tests, no reference library needed |
 | `tests/test_em.py` | 16 tests, no reference library needed |
 | `tests/test_hl7_validator.py` | 14 tests; 13 need no Java |
 | `tests/test_conformance.py` | 6 tests, incl. one pinning the R4-vs-R5 trap |

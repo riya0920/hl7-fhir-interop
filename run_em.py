@@ -37,10 +37,35 @@ import mpi
 
 FIELDS = ["last_name", "first_name", "birth_date", "sex", "postal_code"]
 
-SURNAMES = ["smith", "jones", "patel", "nguyen", "okafor", "garcia", "brown",
-            "wilson", "kim", "rossi", "haddad", "novak", "silva", "murphy"]
+# A REALISTIC NAME POOL MATTERS MORE THAN IT LOOKS.
+#
+# A first version used fourteen surnames. That is fine for scoring, and badly
+# misleading for BLOCKING: soundex collapsed the whole population into 41
+# blocks and the phonetic pass proposed 18,837 pairs, which looked like the
+# pass was useless when it was really the fixture that was unrealistic.
+#
+# Names are Zipf-distributed in every real population -- a few very common
+# surnames and a long tail -- so the pool is built with a heavy head and a
+# long tail rather than uniformly.
+_HEAD = ["smith", "jones", "patel", "nguyen", "garcia", "brown", "wilson",
+         "kim", "rossi", "murphy", "okafor", "haddad", "novak", "silva",
+         "muller", "chen", "olsen", "dubois", "ivanov", "santos"]
+_STEMS = ["ald", "bel", "carn", "dorn", "esk", "far", "gild", "hax", "ims",
+          "jor", "kav", "lund", "mor", "nyl", "orb", "pren", "quil", "rask",
+          "sten", "tarn", "ulv", "vask", "wold", "yarn", "zeld"]
+_TAILS = ["berg", "son", "ford", "well", "man", "ley", "stad", "worth",
+          "ridge", "by", "field", "gard"]
+SURNAMES = _HEAD + [a + b for a in _STEMS for b in _TAILS]
+
 GIVEN = ["james", "mary", "wei", "amara", "luis", "sofia", "omar", "hana",
-         "liam", "ava", "noor", "diego", "yuki", "elena"]
+         "liam", "ava", "noor", "diego", "yuki", "elena", "arjun", "fatima",
+         "pedro", "ingrid", "tomas", "leila", "kofi", "mina", "rafael",
+         "zoya", "hugo", "clara", "idris", "nadia", "otto", "priya"]
+
+
+def _surname(rng):
+    """Zipf-ish: the head is common, the tail is rare."""
+    return rng.choice(_HEAD) if rng.random() < 0.35 else rng.choice(SURNAMES)
 
 
 def _typo(rng, text):
@@ -66,7 +91,7 @@ def build_population(n_people=900, dup_rate=0.18, seed=13):
     records = []
     rid = 0
     for pid in range(n_people):
-        last = rng.choice(SURNAMES)
+        last = _surname(rng)
         first = rng.choice(GIVEN)
         year = rng.randrange(1935, 2015)
         dob = "%04d-%02d-%02d" % (year, rng.randrange(1, 13),
