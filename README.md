@@ -7,7 +7,8 @@ resources, and a PHI access audit log the application cannot write around.
 python run_demo.py         # MLLP feed -> parse -> map -> store -> search -> audit
 python serve.py --demo     # the FHIR API, and every refusal
 python serve.py            # serve FHIR on :8086
-python -m pytest tests -q  # 126 tests (add -m 'not slow' to skip the validator)
+python -m pytest tests -q  # 142 tests (add -m 'not slow' to skip the validator)
+python run_em.py                # estimate m/u from the data -> docs/
 python run_hl7_validator.py     # official HL7 validator -> docs/
 python validate_conformance.py  # R4B validation + v2 cross-check -> docs/
 ```
@@ -469,6 +470,80 @@ carries real `StructureDefinition` resources for both, passed with `-ig`:
 
 Nine of the fourteen new tests need no Java at all and always run.
 
+## The matching parameters are estimated from the data
+
+`Matcher` took `m` as a hard-coded constant per field — a number that describes
+how dirty *somebody else's* feed is. The standard answer with no labelled pairs
+is EM on the unlabelled comparison vectors, and the gap list named it as
+missing.
+
+```bash
+python run_em.py
+```
+
+### 1. Does EM recover planted parameters with no labels?
+
+Parameters planted, comparison vectors generated from them, labels thrown away:
+
+| field | m true | m est | u true | u est |
+|---|---|---|---|---|
+| `last_name` | 0.9200 | 0.9209 | 0.0200 | 0.0172 |
+| `first_name` | 0.8800 | 0.8674 | 0.0500 | 0.0521 |
+| `birth_date` | 0.9500 | 0.9624 | 0.0010 | 0.0007 |
+| `sex` | 0.9800 | 0.9807 | 0.5000 | 0.5049 |
+| `postal_code` | 0.8500 | 0.8692 | 0.0300 | 0.0312 |
+
+Match prior 0.150 true against 0.147 estimated. Worst error across all ten
+parameters: **0.019**.
+
+### 2. Does it match any better? — and the trap that nearly hid the answer
+
+Recovering a parameter beautifully and then linking the same records is a result
+about EM, not about the MPI. So: a population with a **known** duplicate
+structure and realistic corruption, EM seeing only the comparison vectors.
+
+| | default | EM + **old** thresholds | EM + **FS** thresholds |
+|---|---|---|---|
+| precision | 0.9831 | 1.0000 | 0.9708 |
+| recall | 0.7945 | **0.5959** | **0.9110** |
+
+The middle column says *EM is worse* — recall falls 20 points. **It is not.**
+
+A Fellegi-Sunter threshold is a number of **bits of log-likelihood ratio**, and
+that ratio is computed from `m` and `u`. Re-estimating the parameters moves
+every score, so a cut-off calibrated for the old parameters lands somewhere else
+entirely on the new curve. **Thresholds belong to the parameters.**
+
+`em.thresholds_for()` does what the framework actually prescribes — choose the
+two cut-offs to *bound the two error rates*, using the fitted model for the
+probabilities. With that, recall goes to **0.911** for about a point of
+precision. The asymmetry stays deliberate: a false link is a patient-safety
+event and a false non-link fragments a chart, so the two rates are separate
+arguments rather than one number.
+
+### Three ways this goes wrong, all handled
+
+**Label switching.** Nothing in the likelihood says which latent class is
+"match" — swapping the classes *and* their parameters gives an identical fit.
+Roughly half of all runs would return `m` and `u` inverted, and the matcher
+would then score agreement as evidence **against** a match. A test starts EM
+deliberately backwards and requires it to land the right way round.
+
+**Missing is not disagreement.** A blank field drops out of that pair's
+likelihood and that field's update. Counting it as disagreement punishes
+incomplete records — exactly the ones an MPI most needs to match.
+
+**Degenerate solutions.** A field that always agrees drives `m` to 1 and
+`log(m/u)` to infinity, so one field silently becomes the whole score.
+`sanity()` reports anything pinned at the clamp — and on the real population it
+**does** fire, on `sex` and `postal_code`.
+
+*(That check had to be corrected once: the first version flagged any `u` below
+`10 × EPS` and cried wolf on `birth_date`, whose true `u` really is ~0.001.
+Agreement on a full date of birth between two random people* is *that rare —
+which is the whole reason the field carries weight. A check that fires on a
+correct fit trains people to ignore it.)*
+
 ## What is still missing, and why it cannot be closed here
 
 - **No OAuth2 authorisation server.** No `/authorize` redirect, no PKCE, no
@@ -486,10 +561,12 @@ Nine of the fourteen new tests need no Java at all and always run.
   `dom-6` ("a resource should have narrative"), a Best Practice recommendation.
   Generating narrative for every resource is real work and is named here rather
   than faked.
-- **No EM estimation of the matching parameters.** `m` and `u` are supplied or
-  estimated from a reference population; the usual approach with no labelled
-  pairs is EM on the unlabelled comparison vectors, and it is absent. There is
-  also no active-learning loop from clerical decisions.
+- **The EM model assumes conditional independence, which is false.** First
+  name and sex are correlated; postal code and surname are correlated through
+  families and neighbourhoods. The usual consequence is over-confident scores.
+  Real deployments use latent class models with interaction terms or Winkler's
+  conditional-dependence variants; this is the standard baseline. There is also
+  still no active-learning loop from clerical decisions.
 - **One blocking pass, and blocking recall bounds everything.** A typo in the
   blocking key makes a pair invisible to any amount of scoring — there is a
   test for exactly that. Real MPIs run several independent passes plus phonetic
@@ -529,6 +606,9 @@ Nine of the fourteen new tests need no Java at all and always run.
 | `validate_conformance.py` | R4B validation + python-hl7 cross-check; found the empty-name bug |
 | `run_hl7_validator.py` | official HL7 validator; found all three error classes |
 | `conformance/` | StructureDefinitions for the two v2 extensions |
+| `src/em.py` | EM for m/u, plus thresholds derived from the fit |
+| `run_em.py` | plant-and-recover, then does it actually match better |
+| `tests/test_em.py` | 16 tests, no reference library needed |
 | `tests/test_hl7_validator.py` | 14 tests; 13 need no Java |
 | `tests/test_conformance.py` | 6 tests, incl. one pinning the R4-vs-R5 trap |
 | `tests/test_mpi.py` | 25 tests: rare-name weighting, the grey band, blocking recall |
