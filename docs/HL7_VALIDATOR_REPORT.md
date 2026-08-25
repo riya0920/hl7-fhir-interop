@@ -12,11 +12,12 @@ See [`TOOLCHAIN.md`](TOOLCHAIN.md).
 | clean | **28** |
 | with errors | **0** |
 | total errors | **0** |
-| warnings | 34 |
+| warnings | 5 |
 
-Warnings are `dom-6` (*"a resource should have narrative"*), a Best Practice
-recommendation rather than a conformance rule. Generating narrative for every
-resource is a real piece of work and is listed as a gap rather than faked.
+Narrative is now generated for every resource (`src/narrative.py`), which took
+the warning count from **34 to 5**. The remaining five are all *"observations
+should have a performer"* -- OBX-16 carries the responsible observer and this
+feed does not send it, so emitting one would be inventing data.
 
 ## What this catches that the schema check does not
 

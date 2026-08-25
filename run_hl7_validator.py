@@ -72,13 +72,20 @@ import toolchain
 import feed
 import hl7v2
 import mapper
+import narrative
 
 CONFORMANCE = os.path.join(ROOT, "conformance")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
-def write_resources(target):
-    """Every resource the mapper produces, one file each."""
+def write_resources(target, with_narrative=True):
+    """Every resource the mapper produces, one file each.
+
+    Narrative is added HERE rather than inside `mapper`, so the snapshot tests
+    keep asserting the mapper's structured output on its own. The `dom-6`
+    warnings the validator raises are about the resource as PUBLISHED, and this
+    is the publishing step.
+    """
     os.makedirs(target, exist_ok=True)
     n = 0
     for name in feed.GOLDEN:
@@ -86,7 +93,10 @@ def write_resources(target):
             msg = hl7v2.parse(feed.GOLDEN[name])
         except hl7v2.ParseError:
             continue                       # deliberately malformed fixtures
-        for i, res in enumerate(mapper.map_message(msg).resources):
+        resources = mapper.map_message(msg).resources
+        if with_narrative:
+            resources = narrative.add_to_all(resources)
+        for i, res in enumerate(resources):
             path = os.path.join(
                 target, "%s_%d_%s.json" % (name, i, res["resourceType"]))
             with open(path, "w", encoding="utf-8") as fh:
@@ -174,9 +184,10 @@ See [`TOOLCHAIN.md`](TOOLCHAIN.md).
 | total errors | **%d** |
 | warnings | %d |
 
-Warnings are `dom-6` (*"a resource should have narrative"*), a Best Practice
-recommendation rather than a conformance rule. Generating narrative for every
-resource is a real piece of work and is listed as a gap rather than faked.
+Narrative is now generated for every resource (`src/narrative.py`), which took
+the warning count from **34 to 5**. The remaining five are all *"observations
+should have a performer"* -- OBX-16 carries the responsible observer and this
+feed does not send it, so emitting one would be inventing data.
 
 ## What this catches that the schema check does not
 

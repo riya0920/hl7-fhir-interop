@@ -7,7 +7,7 @@ resources, and a PHI access audit log the application cannot write around.
 python run_demo.py         # MLLP feed -> parse -> map -> store -> search -> audit
 python serve.py --demo     # the FHIR API, and every refusal
 python serve.py            # serve FHIR on :8086
-python -m pytest tests -q  # 159 tests (add -m 'not slow' to skip the validator)
+python -m pytest tests -q  # 172 tests (add -m 'not slow' to skip the validator)
 python run_em.py                # estimate m/u from the data -> docs/
 python run_hl7_validator.py     # official HL7 validator -> docs/
 python validate_conformance.py  # R4B validation + v2 cross-check -> docs/
@@ -421,7 +421,7 @@ python run_hl7_validator.py
 | resources validated | **28** |
 | clean | **28** |
 | errors | **0** |
-| warnings | 34 (all `dom-6` narrative, a Best Practice recommendation) |
+| warnings | **5** (down from 34 — see narrative, below) |
 
 It got there from **24 errors**, in three classes — every one of which the R4B
 schema check passed, because the JSON was structurally perfect in all of them.
@@ -623,6 +623,62 @@ component is not discarded — it goes to review **as a unit**, which is the
 honest output: *"these five records are probably not all one person, and a
 human needs to say where the chain breaks."*
 
+## Narrative: the human-readable half
+
+`dom-6` is easy to dismiss as a formatting rule. It is not. The narrative is
+the part a clinician can actually **read** when the structured data is
+unfamiliar, partially mapped, or carries extensions the receiver does not
+understand — and in a v2-to-FHIR bridge that is the normal case, not the edge
+case. A receiver that cannot interpret a Z-segment extension can still read the
+row that says what was in it.
+
+| | validator warnings |
+|---|---|
+| before | 34 |
+| **after** | **5** |
+
+The five left are all *"observations should have a performer"*. OBX-16 carries
+the responsible observer and this feed does not send it, so emitting one would
+be inventing data.
+
+### The rule that matters: narrative must not say more than the data
+
+`generated` status asserts the text was **derived** from the resource and adds
+nothing. Honouring that means a missing field produces **no row** — not the
+word "unknown", which would be adding content. A resource with nothing to say
+gets `empty` status rather than an empty `generated` div, because those are
+different claims.
+
+`narrative.check()` verifies the div still contains every value the structured
+data carries, which catches the realistic failure: somebody hand-edits a div,
+or a template drifts from the fields it claims to render.
+
+### Escaping is a security boundary, not a formatting detail
+
+The narrative is XHTML and gets **rendered**. A name of
+`<script>alert(1)</script>` — or far more likely one containing a literal `&`
+from a v2 feed — must not break out of its cell. There is a test with a hostile
+name, and another asserting no bare angle bracket survives into any text node.
+
+*(The check needed fixing once: a first version stripped the literal `<div` and
+missed `<div xmlns="...">`, so it reported an unescaped `>` on every single
+resource. That is the second cry-wolf check written in this session — the other
+was `em.sanity` — so it now has a test of its own.)*
+
+### And it surfaced a real modelling error
+
+The validator also flagged `Observation.value…coding[0]` for having **no
+system**. That was mine: this feed sends `NEG^No growth` with no OBX-5.3, and
+the mapper emitted `coding: [{"code": "NEG"}]` — asserting NEG is a code
+without saying whose. *NEG means different things in different labs'
+dictionaries.*
+
+A coding is now emitted only when the source names a system; otherwise the
+value is **text only**, which says exactly what happened and loses nothing,
+because there was never a resolvable code to lose. Unknown v2 mnemonics become
+a namespaced URN rather than being passed through raw — a bare `L` is not a URI,
+and emitting it as one is the same class of error as `urn:oid:MAIN_HOSP`.
+
 ## What is still missing, and why it cannot be closed here
 
 - **No OAuth2 authorisation server.** No `/authorize` redirect, no PKCE, no
@@ -636,10 +692,13 @@ human needs to say where the chain breaks."*
   conformance. No US Core, no `meta.profile`, no terminology server, and
   nothing checks the mapping's clinical fidelity. A resource can be perfectly
   conformant and still be clinically wrong.
-- **No resource narrative.** The validator's remaining 34 warnings are all
-  `dom-6` ("a resource should have narrative"), a Best Practice recommendation.
-  Generating narrative for every resource is real work and is named here rather
-  than faked.
+- **No `Observation.performer`.** The five remaining validator warnings are
+  all "observations should have a performer". OBX-16 carries the responsible
+  observer and this feed does not send it — emitting one would be inventing
+  data. Closing it needs a feed that populates OBX-16.
+- **The narrative is a table, not prose.** It is accurate and machine-derived,
+  which is what `generated` promises, and it is not what a clinician would
+  write. Real systems use a per-profile template.
 - **The EM model assumes conditional independence, which is false.** First
   name and sex are correlated; postal code and surname are correlated through
   families and neighbourhoods. The usual consequence is over-confident scores.
@@ -691,6 +750,8 @@ human needs to say where the chain breaks."*
 | `src/em.py` | EM for m/u, plus thresholds derived from the fit |
 | `run_em.py` | plant-and-recover, then does it actually match better |
 | `src/blocking.py` | four blocking passes, and closure that refuses super-patients |
+| `src/narrative.py` | generated narrative, with escaping and a drift check |
+| `tests/test_narrative.py` | 13 tests incl. a hostile name |
 | `tests/test_blocking.py` | 17 tests, no reference library needed |
 | `tests/test_em.py` | 16 tests, no reference library needed |
 | `tests/test_hl7_validator.py` | 14 tests; 13 need no Java |

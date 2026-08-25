@@ -130,6 +130,28 @@ def _assigning_authority_system(assigning):
     return f"urn:healthcare-hm:v2-assigning-authority:{assigning}"
 
 
+V2_CODE_SYSTEMS = {
+    "LN": "http://loinc.org", "LOINC": "http://loinc.org",
+    "SCT": "http://snomed.info/sct", "SNM": "http://snomed.info/sct",
+    "CPT": "http://www.ama-assn.org/go/cpt",
+    "I10": "http://hl7.org/fhir/sid/icd-10-cm",
+}
+
+
+def _code_system(mnemonic):
+    """v2 coding-system mnemonic -> a URI.
+
+    An unknown mnemonic becomes a namespaced URN rather than being passed
+    through raw. A bare mnemonic like "L" is not a URI, and emitting it as one
+    produces the same class of error as `urn:oid:MAIN_HOSP` did: a system
+    identifier that cannot be resolved or compared.
+    """
+    key = (mnemonic or "").strip().upper()
+    if key in V2_CODE_SYSTEMS:
+        return V2_CODE_SYSTEMS[key]
+    return "urn:healthcare-hm:v2-coding-system:%s" % key
+
+
 def _z_extensions(msg):
     return [{"url": Z_EXTENSION_URL,
              "valueString": seg.name + "|" + "|".join(seg._fields)}
@@ -318,10 +340,27 @@ def map_observations(msg, patient_id, encounter_id, result):
                     f"OBX-2 says NM but OBX-5 {raw_value!r} is not numeric; "
                     f"emitted as valueString")
         elif value_type == "CE":
-            obs["valueCodeableConcept"] = {
-                # same reasoning as above: the v2 label goes in `text`
-                "coding": [{"code": obx.component(5, 1)}],
-                "text": obx.component(5, 2) or obx.component(5, 1)}
+            # A CODE WITH NO SYSTEM HAS NO DEFINED MEANING.
+            #
+            # OBX-5.3 carries the coding system for a coded value, and it is
+            # frequently absent -- this feed sends `NEG^No growth` with no
+            # third component at all. Emitting `coding: [{"code": "NEG"}]`
+            # then asserts that "NEG" is a code, without saying whose, which
+            # the official HL7 validator flags and which is genuinely
+            # meaningless: NEG means different things in different labs'
+            # dictionaries.
+            #
+            # So a coding is emitted only when the source names a system.
+            # Otherwise the value becomes TEXT ONLY, which says exactly what
+            # happened -- the sender transmitted an uncoded label -- and loses
+            # nothing, because there was never a resolvable code to lose.
+            value_system = obx.component(5, 3)
+            concept = {"text": obx.component(5, 2) or obx.component(5, 1)}
+            if value_system:
+                concept["coding"] = [{
+                    "system": _code_system(value_system),
+                    "code": obx.component(5, 1)}]
+            obs["valueCodeableConcept"] = concept
         elif raw_value:
             obs["valueString"] = raw_value
 
