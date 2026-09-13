@@ -290,8 +290,8 @@ across all ten parameters: **%.4f**, converged in %d iterations.
 
 Recovering a parameter beautifully and then linking exactly the same records is
 a result about EM, not about the MPI. So: a population with a **known**
-duplicate structure and realistic corruption — typos, stale postcodes, missing
-fields — with EM seeing only the comparison vectors and never the person ids.
+duplicate structure and realistic corruption, typos, stale postcodes, missing
+fields, with EM seeing only the comparison vectors and never the person ids.
 The labels are used **only to score the outcome**.
 
 | | default | EM + **old** thresholds | EM + **FS** thresholds |
@@ -321,7 +321,7 @@ arguments rather than one number.
 ## Three things that go wrong, and are handled
 
 **Label switching.** Nothing in the likelihood says which latent class is
-"match" — swapping the two classes and their parameters gives an *identical*
+"match"; swapping the two classes and their parameters gives an *identical*
 fit. Roughly half of all runs would otherwise return `m` and `u` the wrong way
 round, and the matcher would then score agreement as evidence **against** a
 match. The fix is to insist afterwards that the match class is the one that
@@ -339,7 +339,7 @@ Parameters are clamped, and `sanity()` reports anything pinned at the clamp.
 ### A note on the sanity check
 
 The first version of `sanity()` flagged any `u` below `10 × EPS` and duly cried
-wolf on `birth_date`, whose true `u` really is about 0.001 — agreement on a
+wolf on `birth_date`, whose true `u` really is about 0.001, agreement on a
 full date of birth between two random people *is* that rare, and that is the
 whole reason the field carries weight. A check that fires on a correct fit
 trains people to ignore it. It now tests for being **at** the clamp, not merely
@@ -350,7 +350,7 @@ small.
 **Conditional independence within class.** First name and sex are correlated;
 postal code and surname are correlated through families and neighbourhoods. The
 model does not know that, and the usual consequence is **over-confident
-scores** — correlated agreements counted as independent evidence.
+scores**: correlated agreements counted as independent evidence.
 
 Real deployments use a latent class model with interaction terms, or Winkler's
 conditional-dependence variants. This does not. It is the standard baseline, a

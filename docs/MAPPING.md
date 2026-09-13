@@ -11,7 +11,7 @@ Scope: ADT^A01 / A02 / A03 / A08 and ORU^R01, HL7 v2.5.1 → FHIR R4.
 ## Encoding
 
 Delimiters are read from **MSH-1 and MSH-2 of each message**, never assumed.
-`|^~\&` is the convention, not the standard — the standard is "whatever MSH
+`|^~\&` is the convention, not the standard: the standard is "whatever MSH
 declares". A parser with hard-coded delimiters meets a sender that uses `#`
 eventually.
 
@@ -27,7 +27,7 @@ Escape sequences are resolved **after** splitting on delimiters:
 | `\Xdd\` | hex-encoded byte(s) |
 
 Order matters twice. Unescaping *before* splitting turns a literal `\F\` into a
-`|` that then splits the field in half — corrupting the message into one that
+`|` that then splits the field in half, corrupting the message into one that
 still parses, which is the worst class of bug. And `\E\` must be resolved
 **last**, or the backslash it produces re-triggers the other rules.
 
@@ -58,7 +58,7 @@ namespace **and record a warning against the message**. Emitting a system-less
 identifier is not acceptable: it makes downstream patient matching unsafe in a
 way nobody notices until a merge goes wrong.
 
-**Rejected alternative:** reject the message. Too aggressive — the identifier is
+**Rejected alternative:** reject the message. Too aggressive: the identifier is
 usable within a single-sender deployment, and the warning makes the assumption
 auditable.
 
@@ -69,15 +69,15 @@ v2 allows `M`, `F`, `O`, `U`, `A` (ambiguous), `N` (not applicable). FHIR
 
 | PID-8 | gender | extension |
 |---|---|---|
-| M / F | male / female | — |
-| O | other | — |
-| U | unknown | — |
+| M / F | male / female | N/A |
+| O | other | N/A |
+| U | unknown | N/A |
 | **A** | other | original code preserved |
 | **N** | other | original code preserved |
 
 `A` and `N` both collapse to `other`, which **loses information**, so the
 original code is preserved in an extension and a warning is recorded. This also
-keeps *administrative gender* distinct from *clinical sex* — different concepts
+keeps *administrative gender* distinct from *clinical sex*: different concepts
 that v2 conflates in one field and that FHIR separates for good reasons.
 
 ---
@@ -139,7 +139,7 @@ reported** for human review rather than resolved silently in either direction.
 **Policy: preserve, never drop.** Each Z-segment becomes an extension on the
 Patient (or Encounter) carrying the raw segment text.
 
-A Z-segment is where a site puts the thing its own workflow depends on —
+A Z-segment is where a site puts the thing its own workflow depends on:
 self-pay status, case-manager assignment, a risk flag. Silently discarding it is
 data loss that surfaces six months later as "our report is missing half its
 rows", by which time nobody connects it to the interface.
@@ -168,7 +168,7 @@ the data today and does not pretend to understand it.
 
 **Rejected alternative:** buffer the update until the admit arrives. That means
 holding clinical data in a queue with a timeout nobody tunes, and losing it when
-the admit never comes — which happens routinely, because feeds get replayed from
+the admit never comes, which happens routinely, because feeds get replayed from
 the middle after an outage.
 
 **The cost, stated:** a patient record can be created from an update, so it may
@@ -188,7 +188,7 @@ double-applies everything in it.
 
 - **No official FHIR validator report.** The HL7 validator is a Java application
   and is not run here. The resources are hand-built against the R4 spec and are
-  **not certified as conformant** — no profile, no `meta.profile`, no
+  **not certified as conformant**: no profile, no `meta.profile`, no
   terminology-server validation of the codings. Claiming validation would be an
   overclaim.
 - **No ORM, no SIU, no DFT, no MDM**, and no A02 transfer handling beyond status.
